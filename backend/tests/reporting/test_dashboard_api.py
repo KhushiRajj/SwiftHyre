@@ -3,6 +3,7 @@ from io import BytesIO
 from swifthire.assessments.service import get_assessment_service
 from swifthire import create_app
 from swifthire.applications.service import get_application_service
+from swifthire.assessments.service import get_assessment_service
 from swifthire.coding.runner import ExecutionResult
 from swifthire.coding.service import CodingChallengeService
 from swifthire.jobs.service import get_job_service
@@ -327,3 +328,58 @@ def test_final_stage_does_not_offer_noop_advance():
     assert response.status_code == 200
     actions = response.get_json()['candidates'][0]['available_actions']
     assert actions == [{'decision': 'reject', 'expected_stage': 'voice_interview'}]
+
+
+def test_dashboard_projects_latest_assessment_invitation_without_private_data():
+    app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    client = app.test_client()
+    _register_recruiter(client, 'assessment-states-owner@example.com')
+    job = _create_job(client, title='Engineer', slug='assessment-states-engineer')
+    applications = [
+        _apply(client, job['public_slug'], f'candidate-{index}@example.com')
+        for index in range(5)
+    ]
+
+    with app.app_context():
+        service = get_assessment_service()
+
+        accepted = service.create_assessment(applications[1]['id'], job['id'], 'online_assessment')
+        accepted.status = 'pending_review'
+
+        failed = service.create_assessment(applications[2]['id'], job['id'], 'online_assessment')
+        failed.status = 'not_sent'
+
+        old_attempt = service.create_assessment(applications[3]['id'], job['id'], 'online_assessment')
+        old_attempt.status = 'revoked'
+        latest_attempt = service.create_assessment(applications[3]['id'], job['id'], 'online_assessment')
+        latest_attempt.status = 'pending_review'
+
+        submitted = service.create_assessment(applications[4]['id'], job['id'], 'online_assessment')
+        submitted.status = 'submitted'
+        submitted.score = 87
+        submitted.answers = {'q1': 'private-answer-marker'}
+        submitted.questions[0].answer = 'private-key-marker'
+
+    response = client.get(f"/api/recruiter/jobs/{job['id']}/dashboard")
+    assert response.status_code == 200
+    candidates = {
+        candidate['application_id']: candidate
+        for candidate in response.get_json()['candidates']
+    }
+
+    assert candidates[applications[0]['id']]['assessment_invitation'] == {'state': 'not_invited'}
+    assert candidates[applications[1]['id']]['assessment_invitation'] == {'state': 'accepted'}
+    assert candidates[applications[2]['id']]['assessment_invitation'] == {'state': 'failed'}
+    assert candidates[applications[3]['id']]['assessment_invitation'] == {'state': 'accepted'}
+    submitted_candidate = candidates[applications[4]['id']]
+    assert submitted_candidate['assessment_invitation'] == {'state': 'submitted'}
+    stages = {result['stage_key']: result for result in submitted_candidate['stage_results']}
+    assert stages['online_assessment']['score'] == 87
+
+    serialized = str(response.get_json())
+    assert all(
+        assessment.token not in serialized
+        for assessment in (accepted, failed, old_attempt, latest_attempt, submitted)
+    )
+    assert 'private-answer-marker' not in serialized
+    assert 'private-key-marker' not in serialized

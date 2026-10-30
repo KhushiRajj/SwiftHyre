@@ -40,6 +40,16 @@ class ReportingService:
                 assessment.stage: assessment
                 for assessment in assessment_service.get_application_assessments(application.id)
             }
+            online_assessment = assessments.get('online_assessment')
+            if online_assessment is None:
+                invitation_state = 'not_invited'
+            elif online_assessment.status == 'pending_review':
+                invitation_state = 'accepted'
+            elif online_assessment.status == 'submitted' and online_assessment.score is not None:
+                invitation_state = 'submitted'
+            else:
+                invitation_state = 'failed'
+
             stage_results: list[dict[str, Any]] = []
             for stage in job.stage_order:
                 if stage == 'online_assessment':
@@ -54,7 +64,7 @@ class ReportingService:
                             'criteria': [],
                             'summary': 'Assessment submitted.',
                         }
-                    elif assessment.status == 'not_sent':
+                    elif assessment.status in {'not_sent', 'revoked'}:
                         result = self._empty_result(stage, 'unavailable')
                     elif assessment.status == 'pending_review':
                         result = self._empty_result(stage, 'pending')
@@ -100,6 +110,7 @@ class ReportingService:
                 'decision_history': decision_history,
                 'available_actions': available_actions,
                 'notification_states': notification_states,
+                'assessment_invitation': {'state': invitation_state},
             })
 
         counts = {
