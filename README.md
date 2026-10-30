@@ -64,3 +64,16 @@ output, errors, timing, API key, and client IP. Obtain appropriate candidate
 disclosure/consent and review the provider's current retention and privacy terms
 before production use. Provider access and the no-cost allowance have not been
 smoke-tested from this repository because no API key is configured.
+
+## Online assessment invitations
+
+Assessment invitations are sent through Resend. Configure `RESEND_API_KEY` and
+`RESEND_FROM_EMAIL` in the backend environment; the sender address must be
+verified with Resend. Keep the API key server-side and never expose it to the
+frontend. Set `FRONTEND_BASE_URL` to the public frontend origin in production;
+it defaults to `http://localhost:5173` for local development.
+
+The recruiter dashboard reports success only after Resend accepts the email
+request. Provider acceptance does not guarantee inbox delivery. Automated tests
+use a controlled HTTP transport and do not send real email. Without Resend
+configuration, invitations fail explicitly and can be retried after setup.
