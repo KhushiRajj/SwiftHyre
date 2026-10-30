@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import CandidateCodingPage from './features/coding/CandidateCodingPage';
+import AssessmentRoutePage from './features/assessments/AssessmentRoutePage';
 import ChallengeEditor from './features/coding/ChallengeEditor';
 import AuthPage from './features/auth/AuthPage';
 import { requestJson } from './api';
@@ -184,6 +185,14 @@ function CandidateChallengeRoute({ jobSlug }: { jobSlug: string }) {
   );
 }
 
+function decodeRouteToken(token: string) {
+  try {
+    return decodeURIComponent(token);
+  } catch {
+    return token;
+  }
+}
+
 export default function App() {
   if (window.location.pathname === '/auth') {
     return <RecruiterAuthRoute />;
@@ -203,6 +212,11 @@ export default function App() {
   );
   if (recruiterRoute) {
     return <RecruiterChallengeRoute jobId={recruiterRoute[1]} />;
+  }
+
+  const assessmentRoute = window.location.pathname.match(/^\/assessments\/([^/]+)\/?$/);
+  if (assessmentRoute) {
+    return <AssessmentRoutePage token={decodeRouteToken(assessmentRoute[1])} />;
   }
 
   const candidateRoute = window.location.pathname.match(/^\/jobs\/([^/]+)\/coding-challenges\/?$/);

@@ -160,4 +160,75 @@ describe('App', () => {
     });
     expect(await screen.findByRole('status')).toHaveTextContent(/completed/i);
   });
+
+  it('loads and submits an assessment using an encoded token', async () => {
+    window.history.pushState({}, '', '/assessments/token%20with%20space');
+    const fetchMock = vi.spyOn(window, 'fetch')
+      .mockResolvedValueOnce(response({
+        status: 'pending_review',
+        questions: [
+          { id: 'q1', prompt: 'Question one?', choices: ['First choice', 'Second choice'] },
+          { id: 'q2', prompt: 'Question two?', choices: ['Third choice', 'Fourth choice'] },
+        ],
+      }))
+      .mockResolvedValueOnce(response({ status: 'submitted', score: 100 }));
+
+    render(<App />);
+    expect(await screen.findByText('Question one?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'First choice' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Fourth choice' }));
+    fireEvent.click(screen.getByRole('button', { name: /submit assessment/i }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/assessments/token%20with%20space',
+      expect.objectContaining({ credentials: 'include' }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/assessments/token%20with%20space/submit',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answers: { q1: 'First choice', q2: 'Fourth choice' } }),
+      }),
+    );
+    expect(await screen.findByText(/assessment submitted/i)).toBeInTheDocument();
+    expect(screen.queryByText(/100%|score/i)).not.toBeInTheDocument();
+  });
+
+  it('shows an invalid assessment error and retries the token request', async () => {
+    window.history.pushState({}, '', '/assessments/invalid-token');
+    const fetchMock = vi.spyOn(window, 'fetch')
+      .mockResolvedValueOnce(response({ error: 'assessment not found' }, 404))
+      .mockResolvedValueOnce(response({
+        status: 'pending_review',
+        questions: [{ id: 'q1', prompt: 'Question one?', choices: ['A', 'B'] }],
+      }));
+
+    render(<App />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('assessment not found');
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+
+    expect(await screen.findByText('Question one?')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows a completed assessment on a candidate link reload', async () => {
+    window.history.pushState({}, '', '/assessments/submitted-token');
+    const fetchMock = vi.spyOn(window, 'fetch')
+      .mockResolvedValueOnce(response({ status: 'submitted' }));
+
+    render(<App />);
+
+    expect(await screen.findByText(/assessment submitted/i)).toBeInTheDocument();
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /submit assessment/i })).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/assessments/submitted-token',
+      expect.objectContaining({ credentials: 'include' }),
+    );
+  });
 });
