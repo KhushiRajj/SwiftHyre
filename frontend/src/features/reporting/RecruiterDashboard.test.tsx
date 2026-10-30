@@ -2,7 +2,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { vi } from 'vitest';
 import RecruiterDashboard from './RecruiterDashboard';
 
-function dashboardWithCandidate(availableActions: Array<{ decision: string; expected_stage: string }> = []) {
+function dashboardWithCandidate(
+  availableActions: Array<{ decision: string; expected_stage: string }> = [],
+  invitationState = 'not_invited',
+  currentStage = 'online_assessment',
+) {
   return {
     job: { id: 'job-1', title: 'Senior Designer', status: 'published' },
     counts: { total: 1, by_status: { pending: 1 } },
@@ -11,7 +15,7 @@ function dashboardWithCandidate(availableActions: Array<{ decision: string; expe
         application_id: 'app-1',
         candidate_name: 'Jane Candidate',
         status: 'pending',
-        current_stage: 'online_assessment',
+        current_stage: currentStage,
         match_result: { state: 'pending', score: null, criteria: [], summary: null },
         stage_results: [
           { stage_key: 'online_assessment', state: 'pending', score: null, criteria: [], summary: null },
@@ -21,6 +25,7 @@ function dashboardWithCandidate(availableActions: Array<{ decision: string; expe
         decision_history: [],
         available_actions: availableActions,
         notification_states: { online_assessment: 'failed' },
+        assessment_invitation: { state: invitationState },
       },
     ],
   };
@@ -216,5 +221,86 @@ describe('RecruiterDashboard', () => {
     const decisions = screen.getByRole('heading', { name: 'Recruiter decision' }).parentElement;
     expect(notifications).toHaveTextContent('online_assessment: failed');
     expect(decisions).toHaveTextContent('No recruiter decisions yet.');
+  });
+
+  it('only offers invitations at the online stage when no invitation is accepted', () => {
+    const onInvite = vi.fn();
+    const { rerender } = render(
+      <RecruiterDashboard dashboard={dashboardWithCandidate()} onInvite={onInvite} />,
+    );
+    expect(screen.getByRole('button', { name: /send online assessment invite/i })).toBeInTheDocument();
+
+    rerender(
+      <RecruiterDashboard dashboard={dashboardWithCandidate([], 'failed')} onInvite={onInvite} />,
+    );
+    expect(screen.getByRole('button', { name: /retry invite/i })).toBeInTheDocument();
+
+    rerender(
+      <RecruiterDashboard dashboard={dashboardWithCandidate([], 'accepted')} onInvite={onInvite} />,
+    );
+    expect(screen.queryByRole('button', { name: /invite/i })).not.toBeInTheDocument();
+
+    rerender(
+      <RecruiterDashboard dashboard={dashboardWithCandidate([], 'not_invited', 'coding_assessment')} onInvite={onInvite} />,
+    );
+    expect(screen.queryByRole('button', { name: /invite/i })).not.toBeInTheDocument();
+  });
+
+  it('confirms and cancels invitations before sending', async () => {
+    const onInvite = vi.fn();
+    render(<RecruiterDashboard dashboard={dashboardWithCandidate()} onInvite={onInvite} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /send online assessment invite/i }));
+    expect(screen.getByText(/send an online assessment invitation to jane candidate/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+    expect(onInvite).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /send online assessment invite/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /send online assessment invite/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm send/i }));
+    expect(onInvite).toHaveBeenCalledWith('app-1', 'online_assessment');
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /confirm send/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it('disables invite confirmation while the request is pending', async () => {
+    let resolveInvite!: () => void;
+    const onInvite = vi.fn(() => new Promise<void>((resolve) => {
+      resolveInvite = resolve;
+    }));
+    render(<RecruiterDashboard dashboard={dashboardWithCandidate()} onInvite={onInvite} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /send online assessment invite/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm send/i }));
+    expect(screen.getByRole('button', { name: /sending invite/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /cancel/i })).toBeDisabled();
+
+    resolveInvite();
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /confirm send/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it('reports Resend acceptance without claiming inbox delivery', () => {
+    render(<RecruiterDashboard dashboard={dashboardWithCandidate([], 'accepted')} />);
+
+    expect(screen.getByText(/email accepted by resend/i)).toBeInTheDocument();
+    expect(screen.queryByText(/delivered/i)).not.toBeInTheDocument();
+  });
+
+  it('keeps failed invitation errors visible and allows retry', async () => {
+    const onInvite = vi.fn().mockRejectedValue(new Error('Email provider is unavailable.'));
+    render(
+      <RecruiterDashboard dashboard={dashboardWithCandidate([], 'failed')} onInvite={onInvite} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /retry invite/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm retry/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Email provider is unavailable.');
+    expect(onInvite).toHaveBeenCalledWith('app-1', 'online_assessment');
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+    expect(screen.getByRole('button', { name: /retry invite/i })).toBeInTheDocument();
   });
 });

@@ -24,6 +24,8 @@ type StageResult = {
   summary?: string | null;
 };
 
+type AssessmentInvitationState = 'not_invited' | 'accepted' | 'failed' | 'submitted';
+
 type Candidate = {
   application_id: string;
   candidate_name: string;
@@ -34,6 +36,7 @@ type Candidate = {
   decision_history?: Array<{ decision: string; expected_stage: string; timestamp?: string }>;
   available_actions?: Array<{ decision: 'advance' | 'reject'; expected_stage: string }>;
   notification_states?: Record<string, string>;
+  assessment_invitation?: { state: AssessmentInvitationState };
 };
 
 export type Dashboard = {
@@ -52,6 +55,7 @@ type RecruiterDashboardProps = {
     decision: 'advance' | 'reject',
     expectedStage: string,
   ) => Promise<void>;
+  onInvite?: (applicationId: string, stage: 'online_assessment') => Promise<void>;
 };
 
 function formatDecisionLabel(decision: string) {
@@ -74,6 +78,7 @@ export default function RecruiterDashboard({
   dashboard,
   onRetry,
   onDecision,
+  onInvite,
 }: RecruiterDashboardProps) {
   const [pendingDecision, setPendingDecision] = useState<{
     applicationId: string;
@@ -82,6 +87,9 @@ export default function RecruiterDashboard({
   } | null>(null);
   const [decisionError, setDecisionError] = useState('');
   const [submittingDecision, setSubmittingDecision] = useState(false);
+  const [pendingInvite, setPendingInvite] = useState<{ applicationId: string; state: 'not_invited' | 'failed' } | null>(null);
+  const [inviteError, setInviteError] = useState('');
+  const [submittingInvite, setSubmittingInvite] = useState(false);
 
   const confirmDecision = async () => {
     if (!pendingDecision || !onDecision) return;
@@ -99,6 +107,21 @@ export default function RecruiterDashboard({
       setDecisionError(error instanceof Error ? error.message : 'The decision could not be saved.');
     } finally {
       setSubmittingDecision(false);
+    }
+  };
+
+  const confirmInvite = async () => {
+    if (!pendingInvite || !onInvite) return;
+
+    setInviteError('');
+    setSubmittingInvite(true);
+    try {
+      await onInvite(pendingInvite.applicationId, 'online_assessment');
+      setPendingInvite(null);
+    } catch (error) {
+      setInviteError(error instanceof Error ? error.message : 'The invitation could not be sent.');
+    } finally {
+      setSubmittingInvite(false);
     }
   };
 
@@ -132,6 +155,12 @@ export default function RecruiterDashboard({
           const stageResults = candidate.stage_results ?? [];
           const notificationStates = candidate.notification_states ?? {};
           const actions = candidate.available_actions ?? [];
+          const invitationState = candidate.assessment_invitation?.state;
+          const inviteEligible =
+            candidate.current_stage === 'online_assessment'
+            && (invitationState === 'not_invited' || invitationState === 'failed')
+            && Boolean(onInvite);
+          const isConfirmingInvite = pendingInvite?.applicationId === candidate.application_id;
 
           return (
             <article key={candidate.application_id}>
@@ -257,6 +286,60 @@ export default function RecruiterDashboard({
                   </div>
                 ) : null}
                 {decisionError ? <p role="alert">{decisionError}</p> : null}
+              </section>
+
+              <section>
+                <h3>Online assessment invitation</h3>
+                {invitationState === 'not_invited' ? <p>No invitation sent.</p> : null}
+                {invitationState === 'accepted' ? (
+                  <p role="status">Email accepted by Resend. Awaiting candidate completion.</p>
+                ) : null}
+                {invitationState === 'failed' ? <p>Invitation failed. You can retry.</p> : null}
+                {invitationState === 'submitted' ? <p>Assessment submitted.</p> : null}
+                {inviteEligible ? (
+                  isConfirmingInvite ? (
+                    <div>
+                      <p>
+                        {pendingInvite.state === 'failed' ? 'Retry' : 'Send'} an online assessment
+                        invitation to {candidate.candidate_name}?
+                      </p>
+                      <button
+                        type="button"
+                        disabled={submittingInvite}
+                        onClick={() => { void confirmInvite(); }}
+                      >
+                        {submittingInvite
+                          ? 'Sending invite...'
+                          : pendingInvite.state === 'failed' ? 'Confirm retry' : 'Confirm send'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submittingInvite}
+                        onClick={() => {
+                          setPendingInvite(null);
+                          setInviteError('');
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={submittingInvite || pendingInvite !== null}
+                      onClick={() => {
+                        setPendingInvite({
+                          applicationId: candidate.application_id,
+                          state: invitationState,
+                        });
+                        setInviteError('');
+                      }}
+                    >
+                      {invitationState === 'failed' ? 'Retry invite' : 'Send online assessment invite'}
+                    </button>
+                  )
+                ) : null}
+                {isConfirmingInvite && inviteError ? <p role="alert">{inviteError}</p> : null}
               </section>
 
               <section>

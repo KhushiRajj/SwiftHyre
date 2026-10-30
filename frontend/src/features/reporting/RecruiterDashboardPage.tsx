@@ -9,6 +9,7 @@ export default function RecruiterDashboardPage({ jobId }: { jobId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [decisionNotice, setDecisionNotice] = useState('');
+  const [inviteNotice, setInviteNotice] = useState('');
 
   const loadDashboard = useCallback(async (): Promise<boolean> => {
     setLoading(true);
@@ -47,16 +48,35 @@ export default function RecruiterDashboardPage({ jobId }: { jobId: string }) {
     }
   };
 
+  const inviteApplication = async (
+    applicationId: string,
+    stage: 'online_assessment',
+  ) => {
+    setInviteNotice('');
+    await requestJson(`/api/recruiter/jobs/${jobId}/applications/${applicationId}/invite`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stage }),
+    });
+
+    const refreshed = await loadDashboard();
+    if (!refreshed) {
+      setInviteNotice('Invitation accepted by Resend, but results could not be refreshed.');
+    }
+  };
+
   return (
     <>
       <p><a href="/recruiter/jobs">Back to jobs</a></p>
       {decisionNotice ? <p role="status">{decisionNotice}</p> : null}
+      {inviteNotice ? <p role="status">{inviteNotice}</p> : null}
       <RecruiterDashboard
         dashboard={dashboard}
         loading={loading}
         error={error}
         onRetry={() => { void loadDashboard(); }}
         onDecision={submitDecision}
+        onInvite={inviteApplication}
       />
     </>
   );

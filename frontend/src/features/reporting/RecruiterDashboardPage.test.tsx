@@ -27,6 +27,7 @@ function dashboard(availableActions: Array<{ decision: string; expected_stage: s
         decision_history: [],
         available_actions: availableActions,
         notification_states: { online_assessment: 'failed' },
+        assessment_invitation: { state: 'not_invited' },
       },
     ],
   };
@@ -92,5 +93,51 @@ describe('RecruiterDashboardPage', () => {
       '/api/recruiter/jobs/job-1/dashboard',
       expect.objectContaining({ credentials: 'include' }),
     );
+  });
+
+  it('posts an online assessment invite and refreshes results after success', async () => {
+    const acceptedDashboard = dashboard();
+    acceptedDashboard.candidates[0].assessment_invitation = { state: 'accepted' };
+    const fetchMock = vi.spyOn(window, 'fetch')
+      .mockResolvedValueOnce(response(dashboard()))
+      .mockResolvedValueOnce(response({ status: 'sent' }, 201))
+      .mockResolvedValueOnce(response(acceptedDashboard));
+
+    render(<RecruiterDashboardPage jobId="job-1" />);
+    expect(await screen.findByText('Jane Candidate')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /send online assessment invite/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm send/i }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/recruiter/jobs/job-1/applications/app-1/invite',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stage: 'online_assessment' }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      '/api/recruiter/jobs/job-1/dashboard',
+      expect.objectContaining({ credentials: 'include' }),
+    );
+    expect(await screen.findByText(/email accepted by resend/i)).toBeInTheDocument();
+  });
+
+  it('keeps invite request errors visible without refreshing the dashboard', async () => {
+    const fetchMock = vi.spyOn(window, 'fetch')
+      .mockResolvedValueOnce(response(dashboard()))
+      .mockResolvedValueOnce(response({ error: 'Invitation could not be sent.' }, 503));
+
+    render(<RecruiterDashboardPage jobId="job-1" />);
+    expect(await screen.findByText('Jane Candidate')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /send online assessment invite/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm send/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invitation could not be sent.');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
