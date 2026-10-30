@@ -1,6 +1,11 @@
 from io import BytesIO
 
+import pytest
+
 from swifthire import create_app
+from swifthire.applications.service import get_application_service
+from swifthire.assessments.service import get_assessment_service
+from swifthire.notifications.base import SendResult
 
 
 def _register_recruiter(client, email='recruiter@example.com'):
@@ -36,8 +41,25 @@ def _apply(client, slug='senior-designer', name='Jane Candidate', email='jane@ex
     )
 
 
+class FakeEmailSender:
+    def __init__(self, status='sent'):
+        self.status = status
+        self.messages = []
+
+    def send(self, to, subject, text, idempotency_key):
+        self.messages.append({
+            'to': to,
+            'subject': subject,
+            'text': text,
+            'idempotency_key': idempotency_key,
+        })
+        return SendResult(status=self.status, message_id='resend-message-id' if self.status == 'sent' else None)
+
+
 def test_email_invitation_and_quiz_flow_are_reviewed_and_scoped():
     app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    sender = FakeEmailSender()
+    app.extensions['email_sender'] = sender
     client = app.test_client()
 
     _register_recruiter(client)
@@ -45,12 +67,6 @@ def test_email_invitation_and_quiz_flow_are_reviewed_and_scoped():
     application = _apply(client, slug=job['public_slug'])
     assert application.status_code == 201
     application_id = application.get_json()['id']
-
-    decision = client.post(
-        f"/api/recruiter/jobs/{job['id']}/applications/{application_id}/decisions",
-        json={'decision': 'advance', 'expected_stage': 'online_assessment', 'idempotency_key': 'decision-1'},
-    )
-    assert decision.status_code == 201
 
     invite = client.post(
         f"/api/recruiter/jobs/{job['id']}/applications/{application_id}/invite",
@@ -61,6 +77,10 @@ def test_email_invitation_and_quiz_flow_are_reviewed_and_scoped():
     assert invite_payload['stage'] == 'online_assessment'
     assert invite_payload['token']
     assert invite_payload['status'] == 'sent'
+    assert sender.messages[0]['to'] == 'jane@example.com'
+    assert sender.messages[0]['subject'] == 'Your online assessment for Senior Designer'
+    assert f'http://localhost:5173/assessments/{invite_payload["token"]}' in sender.messages[0]['text']
+    assert sender.messages[0]['idempotency_key'] == invite_payload['token']
 
     candidate_client = app.test_client()
     assessment = candidate_client.get(f"/api/assessments/{invite_payload['token']}")
@@ -68,31 +88,28 @@ def test_email_invitation_and_quiz_flow_are_reviewed_and_scoped():
     assert assessment.get_json()['questions']
     assert len(assessment.get_json()['questions']) == 10
     assert all('answer' not in question for question in assessment.get_json()['questions'])
+    with app.app_context():
+        stored_assessment = get_assessment_service().get_by_token(invite_payload['token'])
+        correct_answers = {
+            question.id: question.answer
+            for question in stored_assessment.questions
+        }
 
     submission = candidate_client.post(
         f"/api/assessments/{invite_payload['token']}/submit",
-        json={
-            'answers': {
-                'q1': 'A',
-                'q2': 'B',
-                'q3': 'C',
-                'q4': 'D',
-                'q5': 'A',
-                'q6': 'B',
-                'q7': 'C',
-                'q8': 'D',
-                'q9': 'A',
-                'q10': 'B',
-            }
-        },
+        json={'answers': correct_answers},
     )
     assert submission.status_code == 200
     assert submission.get_json()['status'] == 'submitted'
-    assert isinstance(submission.get_json()['score'], int)
-    assert 0 <= submission.get_json()['score'] <= 100
+    assert submission.get_json()['score'] == 100
 
     repeat = candidate_client.get(f"/api/assessments/{invite_payload['token']}")
-    assert repeat.status_code == 404
+    assert repeat.status_code == 200
+    assert repeat.get_json() == {'status': 'submitted'}
+    assert candidate_client.post(
+        f"/api/assessments/{invite_payload['token']}/submit",
+        json={'answers': {'q1': 'A'}},
+    ).status_code == 404
 
     missing = candidate_client.get('/api/assessments/not-a-real-token')
     assert missing.status_code == 404
@@ -100,6 +117,8 @@ def test_email_invitation_and_quiz_flow_are_reviewed_and_scoped():
 
 def test_provider_failures_leave_retryable_status_and_review_gate():
     app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    sender = FakeEmailSender(status='failed')
+    app.extensions['email_sender'] = sender
     client = app.test_client()
 
     _register_recruiter(client, email='recruiter-two@example.com')
@@ -108,25 +127,176 @@ def test_provider_failures_leave_retryable_status_and_review_gate():
     assert application.status_code == 201
     application_id = application.get_json()['id']
 
-    decision = client.post(
-        f"/api/recruiter/jobs/{job['id']}/applications/{application_id}/decisions",
-        json={'decision': 'advance', 'expected_stage': 'online_assessment', 'idempotency_key': 'decision-2'},
-    )
-    assert decision.status_code == 201
-
     invite = client.post(
         f"/api/recruiter/jobs/{job['id']}/applications/{application_id}/invite",
-        json={'stage': 'online_assessment', 'deliver': False},
+        json={'stage': 'online_assessment'},
     )
     assert invite.status_code == 201
-    assert invite.get_json()['status'] == 'not_sent'
+    assert invite.get_json()['status'] == 'failed'
+    assert f"/assessments/{invite.get_json()['token']}" in sender.messages[0]['text']
 
     candidate_client = app.test_client()
     assessment = candidate_client.get(f"/api/assessments/{invite.get_json()['token']}")
-    assert assessment.status_code == 403
+    assert assessment.status_code == 404
 
     review = client.get(f"/api/recruiter/jobs/{job['id']}/applications/{application_id}/assessments")
     assert review.status_code == 200
     body = review.get_json()
     assert len(body) >= 1
     assert body[0]['status'] in {'not_sent', 'pending_review'}
+
+
+def test_invitation_rejects_non_online_stages_without_sending_email():
+    app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    sender = FakeEmailSender()
+    app.extensions['email_sender'] = sender
+    client = app.test_client()
+    _register_recruiter(client)
+    job = _publish_job(client)
+    application = _apply(client, slug=job['public_slug']).get_json()
+
+    response = client.post(
+        f"/api/recruiter/jobs/{job['id']}/applications/{application['id']}/invite",
+        json={'stage': 'coding_assessment'},
+    )
+
+    assert response.status_code == 409
+    assert sender.messages == []
+
+
+def test_invitation_rejects_applications_outside_online_stage():
+    app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    sender = FakeEmailSender()
+    app.extensions['email_sender'] = sender
+    client = app.test_client()
+    _register_recruiter(client)
+    job = _publish_job(client)
+    application = _apply(client, slug=job['public_slug']).get_json()
+    with app.app_context():
+        get_application_service().get_by_id(application['id']).current_stage = 'coding_assessment'
+
+    response = client.post(
+        f"/api/recruiter/jobs/{job['id']}/applications/{application['id']}/invite",
+        json={'stage': 'online_assessment'},
+    )
+
+    assert response.status_code == 409
+    assert sender.messages == []
+
+
+def test_duplicate_active_invitation_is_rejected_without_sending_email():
+    app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    sender = FakeEmailSender()
+    app.extensions['email_sender'] = sender
+    client = app.test_client()
+    _register_recruiter(client)
+    job = _publish_job(client)
+    application = _apply(client, slug=job['public_slug']).get_json()
+    invite_url = f"/api/recruiter/jobs/{job['id']}/applications/{application['id']}/invite"
+
+    first = client.post(invite_url, json={'stage': 'online_assessment'})
+    duplicate = client.post(invite_url, json={'stage': 'online_assessment'})
+
+    assert first.status_code == 201
+    assert duplicate.status_code == 409
+    with app.app_context():
+        stored_assessment = get_assessment_service().get_by_token(first.get_json()['token'])
+        correct_answers = {
+            question.id: question.answer
+            for question in stored_assessment.questions
+        }
+    submitted = client.post(
+        f"/api/assessments/{first.get_json()['token']}/submit",
+        json={'answers': correct_answers},
+    )
+    after_submission = client.post(invite_url, json={'stage': 'online_assessment'})
+
+    assert submitted.status_code == 200
+    assert after_submission.status_code == 409
+    assert len(sender.messages) == 1
+
+
+def test_retry_revokes_the_prior_failed_invitation_token():
+    app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    sender = FakeEmailSender(status='failed')
+    app.extensions['email_sender'] = sender
+    client = app.test_client()
+    _register_recruiter(client)
+    job = _publish_job(client)
+    application = _apply(client, slug=job['public_slug']).get_json()
+    invite_url = f"/api/recruiter/jobs/{job['id']}/applications/{application['id']}/invite"
+
+    failed = client.post(invite_url, json={'stage': 'online_assessment'})
+    old_token = failed.get_json()['token']
+    sender.status = 'sent'
+    retried = client.post(invite_url, json={'stage': 'online_assessment'})
+    new_token = retried.get_json()['token']
+
+    assert failed.get_json()['status'] == 'failed'
+    assert retried.get_json()['status'] == 'sent'
+    assert new_token != old_token
+    assert client.get(f'/api/assessments/{old_token}').status_code == 404
+    assert client.get(f'/api/assessments/{new_token}').status_code == 200
+    assert len(sender.messages) == 2
+
+
+@pytest.mark.parametrize('invalid_answers', [
+    {},
+    {'q1': 'A'},
+    {'q1': 'A', 'unknown': 'B'},
+    ['A'],
+])
+def test_invalid_answer_maps_do_not_consume_tokens_or_score(invalid_answers):
+    app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    with app.app_context():
+        assessment = get_assessment_service().create_assessment('application', 'job', 'online_assessment')
+        assessment.status = 'pending_review'
+
+    response = app.test_client().post(
+        f'/api/assessments/{assessment.token}/submit',
+        json={'answers': invalid_answers},
+    )
+
+    assert response.status_code == 400
+    assert assessment.used_token is False
+    assert assessment.answers == {}
+    assert assessment.score is None
+
+
+def test_invalid_choices_do_not_consume_tokens_or_score():
+    app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    with app.app_context():
+        assessment = get_assessment_service().create_assessment('application', 'job', 'online_assessment')
+        assessment.status = 'pending_review'
+        answers = {question.id: question.choices[0] for question in assessment.questions}
+        answers[assessment.questions[0].id] = 'not-a-choice'
+
+    response = app.test_client().post(
+        f'/api/assessments/{assessment.token}/submit',
+        json={'answers': answers},
+    )
+
+    assert response.status_code == 400
+    assert assessment.used_token is False
+    assert assessment.answers == {}
+    assert assessment.score is None
+
+
+def test_extra_answers_do_not_consume_tokens_or_score():
+    app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    with app.app_context():
+        assessment = get_assessment_service().create_assessment('application', 'job', 'online_assessment')
+        assessment.status = 'pending_review'
+        answers = {question.id: question.choices[0] for question in assessment.questions}
+        answers['extra'] = 'A'
+
+    response = app.test_client().post(
+        f'/api/assessments/{assessment.token}/submit',
+        json={'answers': answers},
+    )
+
+    assert response.status_code == 400
+    assert assessment.used_token is False
+    assert assessment.status == 'pending_review'
+    assert assessment.answers == {}
+    assert assessment.score is None

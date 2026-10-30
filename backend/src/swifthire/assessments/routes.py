@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, request, session
+from urllib.parse import quote
+
+from flask import Blueprint, current_app, jsonify, request, session
 
 from ..applications.service import get_application_service
 from ..jobs.service import get_job_service
 from ..notifications.base import EmailSender, SendResult
-from ..notifications.resend import ResendEmailSender
 from .service import get_assessment_service
 
 assessments_bp = Blueprint('assessments', __name__, url_prefix='/api')
@@ -15,10 +16,10 @@ assessments_bp = Blueprint('assessments', __name__, url_prefix='/api')
 def get_assessment(token: str):
     service = get_assessment_service()
     assessment = service.get_by_token(token)
-    if assessment is None or assessment.used_token:
+    if assessment is None:
         return jsonify({'error': 'assessment not found'}), 404
-    if assessment.status == 'not_sent':
-        return jsonify({'error': 'assessment not available'}), 403
+    if assessment.status == 'submitted' and assessment.used_token:
+        return jsonify({'status': 'submitted'}), 200
     if assessment.status == 'pending_review':
         return jsonify({'status': 'pending_review', 'questions': [question.to_dict(include_answer=False) for question in assessment.questions]}), 200
     return jsonify({'error': 'assessment not found'}), 404
@@ -27,16 +28,15 @@ def get_assessment(token: str):
 @assessments_bp.post('/assessments/<token>/submit')
 def submit_assessment(token: str):
     service = get_assessment_service()
-    assessment = service.get_by_token(token)
-    if assessment is None or assessment.used_token:
-        return jsonify({'error': 'assessment not found'}), 404
-
-    data = request.get_json(silent=True) or {}
-    answers = data.get('answers') or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('answers'), dict):
+        return jsonify({'error': 'answers must be an object'}), 400
     try:
-        updated = service.submit_answers(token, answers)
+        updated = service.submit_answers(token, data['answers'])
     except LookupError:
         return jsonify({'error': 'assessment not found'}), 404
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
     return jsonify({'status': 'submitted', 'score': updated.score})
 
 
@@ -54,24 +54,44 @@ def invite_application(job_id: str, application_id: str):
     if application is None or application.job_id != job_id:
         return jsonify({'error': 'application not found'}), 404
 
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({'error': 'invalid invitation request'}), 400
     stage = payload.get('stage', 'online_assessment')
-    deliver = payload.get('deliver', True)
+    if (
+        stage != 'online_assessment'
+        or stage not in job.stage_order
+        or getattr(application, 'current_stage', None) != stage
+        or application.status == 'rejected'
+    ):
+        return jsonify({'error': 'application is not eligible for an online assessment'}), 409
+
     service = get_assessment_service()
+    existing = service.get_application_assessments(application_id)
+    if any(
+        assessment.stage == stage and assessment.status in {'pending_review', 'submitted'}
+        for assessment in existing
+    ):
+        return jsonify({'error': 'an active or completed assessment already exists'}), 409
+
+    service.revoke_failed_invitations(application_id, stage)
     assessment = service.create_assessment(application_id, job_id, stage)
 
-    if deliver:
-        sender: EmailSender = ResendEmailSender()
-        result = sender.send(application.email, f'Your {stage} assessment', f'Use token: {assessment.token}', assessment.token)
-        status = 'sent' if result.status == 'sent' else 'failed'
-        if status == 'sent':
-            assessment.status = 'pending_review'
-            assessment.sent_at = result.message_id or assessment.sent_at
-        else:
-            assessment.status = 'not_sent'
-            assessment.sent_at = ''
+    candidate_url = (
+        f"{current_app.config['FRONTEND_BASE_URL'].rstrip('/')}"
+        f"/assessments/{quote(assessment.token, safe='')}"
+    )
+    sender: EmailSender = current_app.extensions['email_sender']
+    result: SendResult = sender.send(
+        application.email,
+        f'Your online assessment for {job.title}',
+        f'Please complete your online assessment for {job.title}:\n{candidate_url}',
+        assessment.token,
+    )
+    if result.status == 'sent':
+        status = 'sent'
     else:
-        status = 'not_sent'
+        status = 'failed'
         assessment.status = 'not_sent'
         assessment.sent_at = ''
 

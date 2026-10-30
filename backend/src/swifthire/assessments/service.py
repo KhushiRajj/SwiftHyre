@@ -48,6 +48,11 @@ class AssessmentService:
         ]
         return assessment
 
+    def revoke_failed_invitations(self, application_id: str, stage: str) -> None:
+        for assessment in self.get_for_application(application_id):
+            if assessment.stage == stage and assessment.status in {'failed', 'not_sent'}:
+                assessment.status = 'revoked'
+
     def get_by_token(self, token: str) -> Assessment | None:
         return self._assessments_by_token.get(token)
 
@@ -56,18 +61,32 @@ class AssessmentService:
 
     def submit_answers(self, token: str, answers: dict[str, str]) -> Assessment:
         assessment = self.get_by_token(token)
-        if assessment is None or assessment.used_token:
+        if assessment is None or assessment.used_token or assessment.status != 'pending_review':
             raise LookupError('assessment not found')
 
-        assessment.used_token = True
-        assessment.answers = {key: str(value) for key, value in answers.items()}
-        assessment.status = 'submitted'
+        if not isinstance(answers, dict):
+            raise ValueError('answers must be an object')
+
+        question_ids = {question.id for question in assessment.questions}
+        if set(answers) != question_ids:
+            raise ValueError('answers must include exactly one response for every question')
+        if any(
+            not isinstance(answer, str) or answer not in question.choices
+            for question in assessment.questions
+            for answer in [answers[question.id]]
+        ):
+            raise ValueError('answer is not a valid choice')
 
         total = 0
         for question in assessment.questions:
-            if assessment.answers.get(question.id) == question.answer:
+            if answers[question.id] == question.answer:
                 total += 1
-        assessment.score = int((total / max(len(assessment.questions), 1)) * 100)
+        score = int((total / max(len(assessment.questions), 1)) * 100)
+
+        assessment.answers = dict(answers)
+        assessment.score = score
+        assessment.used_token = True
+        assessment.status = 'submitted'
         return assessment
 
     def get_application_assessments(self, application_id: str) -> list[Assessment]:
