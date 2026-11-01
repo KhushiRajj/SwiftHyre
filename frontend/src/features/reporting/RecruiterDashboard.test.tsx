@@ -6,6 +6,7 @@ function dashboardWithCandidate(
   availableActions: Array<{ decision: string; expected_stage: string }> = [],
   invitationState = 'not_invited',
   currentStage = 'online_assessment',
+  invitationError?: string,
 ) {
   return {
     job: { id: 'job-1', title: 'Senior Designer', status: 'published' },
@@ -25,7 +26,10 @@ function dashboardWithCandidate(
         decision_history: [],
         available_actions: availableActions,
         notification_states: { online_assessment: 'failed' },
-        assessment_invitation: { state: invitationState },
+        assessment_invitation: {
+          state: invitationState,
+          ...(invitationError ? { error: invitationError } : {}),
+        },
       },
     ],
   };
@@ -292,9 +296,13 @@ describe('RecruiterDashboard', () => {
   it('keeps failed invitation errors visible and allows retry', async () => {
     const onInvite = vi.fn().mockRejectedValue(new Error('Email provider is unavailable.'));
     render(
-      <RecruiterDashboard dashboard={dashboardWithCandidate([], 'failed')} onInvite={onInvite} />,
+      <RecruiterDashboard
+        dashboard={dashboardWithCandidate([], 'failed', 'online_assessment', 'Resend request timed out.')}
+        onInvite={onInvite}
+      />,
     );
 
+    expect(screen.getByText('Resend request timed out.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /retry invite/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirm retry/i }));
 

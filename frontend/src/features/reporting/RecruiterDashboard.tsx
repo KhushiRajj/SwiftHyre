@@ -36,7 +36,7 @@ type Candidate = {
   decision_history?: Array<{ decision: string; expected_stage: string; timestamp?: string }>;
   available_actions?: Array<{ decision: 'advance' | 'reject'; expected_stage: string }>;
   notification_states?: Record<string, string>;
-  assessment_invitation?: { state: AssessmentInvitationState };
+  assessment_invitation?: { state: AssessmentInvitationState; error?: string };
 };
 
 export type Dashboard = {
@@ -294,7 +294,9 @@ export default function RecruiterDashboard({
                 {invitationState === 'accepted' ? (
                   <p role="status">Email accepted by Resend. Awaiting candidate completion.</p>
                 ) : null}
-                {invitationState === 'failed' ? <p>Invitation failed. You can retry.</p> : null}
+                {invitationState === 'failed' ? (
+                  <p>{candidate.assessment_invitation?.error ?? 'Invitation failed. You can retry.'}</p>
+                ) : null}
                 {invitationState === 'submitted' ? <p>Assessment submitted.</p> : null}
                 {inviteEligible ? (
                   isConfirmingInvite ? (

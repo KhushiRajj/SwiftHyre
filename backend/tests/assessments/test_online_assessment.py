@@ -1,10 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+from threading import Barrier
 
 import pytest
 
 from swifthire import create_app
 from swifthire.applications.service import get_application_service
-from swifthire.assessments.service import get_assessment_service
+from swifthire.assessments.service import AssessmentService, get_assessment_service
 from swifthire.notifications.base import SendResult
 
 
@@ -42,8 +44,9 @@ def _apply(client, slug='senior-designer', name='Jane Candidate', email='jane@ex
 
 
 class FakeEmailSender:
-    def __init__(self, status='sent'):
+    def __init__(self, status='sent', error=None):
         self.status = status
+        self.error = error
         self.messages = []
 
     def send(self, to, subject, text, idempotency_key):
@@ -53,7 +56,11 @@ class FakeEmailSender:
             'text': text,
             'idempotency_key': idempotency_key,
         })
-        return SendResult(status=self.status, message_id='resend-message-id' if self.status == 'sent' else None)
+        return SendResult(
+            status=self.status,
+            message_id='resend-message-id' if self.status == 'sent' else None,
+            error=self.error,
+        )
 
 
 def test_email_invitation_and_quiz_flow_are_reviewed_and_scoped():
@@ -75,39 +82,39 @@ def test_email_invitation_and_quiz_flow_are_reviewed_and_scoped():
     assert invite.status_code == 201
     invite_payload = invite.get_json()
     assert invite_payload['stage'] == 'online_assessment'
-    assert invite_payload['token']
+    assert 'token' not in invite_payload
     assert invite_payload['status'] == 'sent'
+    candidate_token = sender.messages[0]['idempotency_key']
     assert sender.messages[0]['to'] == 'jane@example.com'
     assert sender.messages[0]['subject'] == 'Your online assessment for Senior Designer'
-    assert f'http://localhost:5173/assessments/{invite_payload["token"]}' in sender.messages[0]['text']
-    assert sender.messages[0]['idempotency_key'] == invite_payload['token']
+    assert f'http://localhost:5173/assessments/{candidate_token}' in sender.messages[0]['text']
 
     candidate_client = app.test_client()
-    assessment = candidate_client.get(f"/api/assessments/{invite_payload['token']}")
+    assessment = candidate_client.get(f'/api/assessments/{candidate_token}')
     assert assessment.status_code == 200
     assert assessment.get_json()['questions']
     assert len(assessment.get_json()['questions']) == 10
     assert all('answer' not in question for question in assessment.get_json()['questions'])
     with app.app_context():
-        stored_assessment = get_assessment_service().get_by_token(invite_payload['token'])
+        stored_assessment = get_assessment_service().get_by_token(candidate_token)
         correct_answers = {
             question.id: question.answer
             for question in stored_assessment.questions
         }
 
     submission = candidate_client.post(
-        f"/api/assessments/{invite_payload['token']}/submit",
+        f'/api/assessments/{candidate_token}/submit',
         json={'answers': correct_answers},
     )
     assert submission.status_code == 200
     assert submission.get_json()['status'] == 'submitted'
     assert submission.get_json()['score'] == 100
 
-    repeat = candidate_client.get(f"/api/assessments/{invite_payload['token']}")
+    repeat = candidate_client.get(f'/api/assessments/{candidate_token}')
     assert repeat.status_code == 200
     assert repeat.get_json() == {'status': 'submitted'}
     assert candidate_client.post(
-        f"/api/assessments/{invite_payload['token']}/submit",
+        f'/api/assessments/{candidate_token}/submit',
         json={'answers': {'q1': 'A'}},
     ).status_code == 404
 
@@ -117,7 +124,7 @@ def test_email_invitation_and_quiz_flow_are_reviewed_and_scoped():
 
 def test_provider_failures_leave_retryable_status_and_review_gate():
     app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
-    sender = FakeEmailSender(status='failed')
+    sender = FakeEmailSender(status='failed', error='Resend request timed out.')
     app.extensions['email_sender'] = sender
     client = app.test_client()
 
@@ -133,10 +140,13 @@ def test_provider_failures_leave_retryable_status_and_review_gate():
     )
     assert invite.status_code == 201
     assert invite.get_json()['status'] == 'failed'
-    assert f"/assessments/{invite.get_json()['token']}" in sender.messages[0]['text']
+    assert 'token' not in invite.get_json()
+    assert invite.get_json()['error'] == 'Resend request timed out.'
+    failed_token = sender.messages[0]['idempotency_key']
+    assert f'/assessments/{failed_token}' in sender.messages[0]['text']
 
     candidate_client = app.test_client()
-    assessment = candidate_client.get(f"/api/assessments/{invite.get_json()['token']}")
+    assessment = candidate_client.get(f'/api/assessments/{failed_token}')
     assert assessment.status_code == 404
 
     review = client.get(f"/api/recruiter/jobs/{job['id']}/applications/{application_id}/assessments")
@@ -144,6 +154,7 @@ def test_provider_failures_leave_retryable_status_and_review_gate():
     body = review.get_json()
     assert len(body) >= 1
     assert body[0]['status'] in {'not_sent', 'pending_review'}
+    assert all('token' not in item for item in body)
 
 
 def test_invitation_rejects_non_online_stages_without_sending_email():
@@ -199,14 +210,16 @@ def test_duplicate_active_invitation_is_rejected_without_sending_email():
 
     assert first.status_code == 201
     assert duplicate.status_code == 409
+    assert 'token' not in first.get_json()
+    first_token = sender.messages[0]['idempotency_key']
     with app.app_context():
-        stored_assessment = get_assessment_service().get_by_token(first.get_json()['token'])
+        stored_assessment = get_assessment_service().get_by_token(first_token)
         correct_answers = {
             question.id: question.answer
             for question in stored_assessment.questions
         }
     submitted = client.post(
-        f"/api/assessments/{first.get_json()['token']}/submit",
+        f'/api/assessments/{first_token}/submit',
         json={'answers': correct_answers},
     )
     after_submission = client.post(invite_url, json={'stage': 'online_assessment'})
@@ -227,10 +240,12 @@ def test_retry_revokes_the_prior_failed_invitation_token():
     invite_url = f"/api/recruiter/jobs/{job['id']}/applications/{application['id']}/invite"
 
     failed = client.post(invite_url, json={'stage': 'online_assessment'})
-    old_token = failed.get_json()['token']
+    assert 'token' not in failed.get_json()
+    old_token = sender.messages[0]['idempotency_key']
     sender.status = 'sent'
     retried = client.post(invite_url, json={'stage': 'online_assessment'})
-    new_token = retried.get_json()['token']
+    assert 'token' not in retried.get_json()
+    new_token = sender.messages[1]['idempotency_key']
 
     assert failed.get_json()['status'] == 'failed'
     assert retried.get_json()['status'] == 'sent'
@@ -238,6 +253,24 @@ def test_retry_revokes_the_prior_failed_invitation_token():
     assert client.get(f'/api/assessments/{old_token}').status_code == 404
     assert client.get(f'/api/assessments/{new_token}').status_code == 200
     assert len(sender.messages) == 2
+
+
+def test_concurrent_invitation_creation_allows_only_one_active_assessment():
+    service = AssessmentService()
+    start = Barrier(2)
+
+    def create_invitation():
+        start.wait()
+        try:
+            return service.create_invitation('application', 'job', 'online_assessment')
+        except ValueError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: create_invitation(), range(2)))
+
+    assert sum(result is not None for result in results) == 1
+    assert len(service.get_application_assessments('application')) == 1
 
 
 @pytest.mark.parametrize('invalid_answers', [

@@ -348,6 +348,7 @@ def test_dashboard_projects_latest_assessment_invitation_without_private_data():
 
         failed = service.create_assessment(applications[2]['id'], job['id'], 'online_assessment')
         failed.status = 'not_sent'
+        failed.delivery_error = 'Resend request timed out.'
 
         old_attempt = service.create_assessment(applications[3]['id'], job['id'], 'online_assessment')
         old_attempt.status = 'revoked'
@@ -369,7 +370,10 @@ def test_dashboard_projects_latest_assessment_invitation_without_private_data():
 
     assert candidates[applications[0]['id']]['assessment_invitation'] == {'state': 'not_invited'}
     assert candidates[applications[1]['id']]['assessment_invitation'] == {'state': 'accepted'}
-    assert candidates[applications[2]['id']]['assessment_invitation'] == {'state': 'failed'}
+    assert candidates[applications[2]['id']]['assessment_invitation'] == {
+        'state': 'failed',
+        'error': 'Resend request timed out.',
+    }
     assert candidates[applications[3]['id']]['assessment_invitation'] == {'state': 'accepted'}
     submitted_candidate = candidates[applications[4]['id']]
     assert submitted_candidate['assessment_invitation'] == {'state': 'submitted'}

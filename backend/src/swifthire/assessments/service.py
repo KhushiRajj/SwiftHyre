@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from threading import RLock
 from typing import Any
 
 from flask import current_app
@@ -28,36 +29,53 @@ class AssessmentService:
         self._assessments_by_id: dict[str, Assessment] = {}
         self._assessments_by_token: dict[str, Assessment] = {}
         self._assessments_by_application: dict[str, list[Assessment]] = {}
+        self._lock = RLock()
 
     def create_assessment(self, application_id: str, job_id: str, stage: str) -> Assessment:
-        assessment = Assessment.create(application_id, job_id, stage)
-        self._assessments_by_id[assessment.id] = assessment
-        self._assessments_by_token[assessment.token] = assessment
-        self._assessments_by_application.setdefault(application_id, []).append(assessment)
+        with self._lock:
+            assessment = Assessment.create(application_id, job_id, stage)
+            self._assessments_by_id[assessment.id] = assessment
+            self._assessments_by_token[assessment.token] = assessment
+            self._assessments_by_application.setdefault(application_id, []).append(assessment)
 
-        pool = list(QUESTION_BANK)
-        random.Random(assessment.id).shuffle(pool)
-        assessment.questions = [
-            AssessmentQuestion(
-                id=f'q{index + 1}',
-                prompt=prompt,
-                choices=choices,
-                answer=correct,
-            )
-            for index, (prompt, choices, correct) in enumerate(pool[:10])
-        ]
-        return assessment
+            pool = list(QUESTION_BANK)
+            random.Random(assessment.id).shuffle(pool)
+            assessment.questions = [
+                AssessmentQuestion(
+                    id=f'q{index + 1}',
+                    prompt=prompt,
+                    choices=choices,
+                    answer=correct,
+                )
+                for index, (prompt, choices, correct) in enumerate(pool[:10])
+            ]
+            return assessment
+
+    def create_invitation(self, application_id: str, job_id: str, stage: str) -> Assessment:
+        with self._lock:
+            assessments = self._assessments_by_application.get(application_id, [])
+            if any(
+                assessment.stage == stage and assessment.status in {'pending_review', 'submitted'}
+                for assessment in assessments
+            ):
+                raise ValueError('an active or completed assessment already exists')
+
+            self.revoke_failed_invitations(application_id, stage)
+            return self.create_assessment(application_id, job_id, stage)
 
     def revoke_failed_invitations(self, application_id: str, stage: str) -> None:
-        for assessment in self.get_for_application(application_id):
-            if assessment.stage == stage and assessment.status in {'failed', 'not_sent'}:
-                assessment.status = 'revoked'
+        with self._lock:
+            for assessment in self.get_for_application(application_id):
+                if assessment.stage == stage and assessment.status in {'failed', 'not_sent'}:
+                    assessment.status = 'revoked'
 
     def get_by_token(self, token: str) -> Assessment | None:
-        return self._assessments_by_token.get(token)
+        with self._lock:
+            return self._assessments_by_token.get(token)
 
     def get_for_application(self, application_id: str) -> list[Assessment]:
-        return list(self._assessments_by_application.get(application_id, []))
+        with self._lock:
+            return list(self._assessments_by_application.get(application_id, []))
 
     def submit_answers(self, token: str, answers: dict[str, str]) -> Assessment:
         assessment = self.get_by_token(token)

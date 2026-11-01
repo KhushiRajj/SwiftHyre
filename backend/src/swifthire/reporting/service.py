@@ -49,6 +49,9 @@ class ReportingService:
                 invitation_state = 'submitted'
             else:
                 invitation_state = 'failed'
+            assessment_invitation = {'state': invitation_state}
+            if invitation_state == 'failed' and online_assessment and online_assessment.delivery_error:
+                assessment_invitation['error'] = online_assessment.delivery_error
 
             stage_results: list[dict[str, Any]] = []
             for stage in job.stage_order:
@@ -110,7 +113,7 @@ class ReportingService:
                 'decision_history': decision_history,
                 'available_actions': available_actions,
                 'notification_states': notification_states,
-                'assessment_invitation': {'state': invitation_state},
+                'assessment_invitation': assessment_invitation,
             })
 
         counts = {

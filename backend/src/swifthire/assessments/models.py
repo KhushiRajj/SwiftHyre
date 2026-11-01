@@ -33,6 +33,7 @@ class Assessment:
     token: str
     questions: list[AssessmentQuestion] = field(default_factory=list)
     status: str = 'pending_review'
+    delivery_error: str | None = None
     sent_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     used_token: bool = False
     score: int | None = None

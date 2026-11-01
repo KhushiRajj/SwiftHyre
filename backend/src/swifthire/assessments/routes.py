@@ -67,15 +67,10 @@ def invite_application(job_id: str, application_id: str):
         return jsonify({'error': 'application is not eligible for an online assessment'}), 409
 
     service = get_assessment_service()
-    existing = service.get_application_assessments(application_id)
-    if any(
-        assessment.stage == stage and assessment.status in {'pending_review', 'submitted'}
-        for assessment in existing
-    ):
+    try:
+        assessment = service.create_invitation(application_id, job_id, stage)
+    except ValueError:
         return jsonify({'error': 'an active or completed assessment already exists'}), 409
-
-    service.revoke_failed_invitations(application_id, stage)
-    assessment = service.create_assessment(application_id, job_id, stage)
 
     candidate_url = (
         f"{current_app.config['FRONTEND_BASE_URL'].rstrip('/')}"
@@ -94,15 +89,17 @@ def invite_application(job_id: str, application_id: str):
         status = 'failed'
         assessment.status = 'not_sent'
         assessment.sent_at = ''
+        assessment.delivery_error = result.error or 'Email request failed.'
 
     response = {
         'id': assessment.id,
         'application_id': application_id,
         'job_id': job_id,
         'stage': stage,
-        'token': assessment.token,
         'status': status,
     }
+    if assessment.delivery_error:
+        response['error'] = assessment.delivery_error
     return jsonify(response), 201
 
 
@@ -127,5 +124,4 @@ def list_application_assessments(job_id: str, application_id: str):
         'job_id': item.job_id,
         'stage': item.stage,
         'status': item.status,
-        'token': item.token,
     } for item in assessments])
