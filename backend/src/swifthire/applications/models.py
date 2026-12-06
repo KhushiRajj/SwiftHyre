@@ -29,9 +29,27 @@ class Application:
     status: str
     created_at: str
     current_stage: str = 'online_assessment'
+    applicant_id: str | None = None
+    screening_result: dict | None = None
+    shortlist_email_status: str | None = None
+    eligibility_email_status: str | None = None
+    eligibility_email_sent_at: str | None = None
+    rejected_stage: str | None = None
+    rejection_email_status: str | None = None
+    rejection_email_sent_at: str | None = None
+    rejection_email_error: str | None = None
+    external_coding_result: dict | None = None
+    resume_extracted_text: str | None = None
+    resume_extraction_error: str | None = None
+    hr_round: dict | None = None
+    coding_assessment_config: dict | None = None
+    coding_assessment_configs: dict | None = None
+    playlogix_assessment: dict | None = None
+    playlogix_assessments: dict | None = None
+    external_coding_results: dict | None = None
 
     @classmethod
-    def create(cls, job_id: str, applicant_name: str, email: str, cv: StoredCv, current_stage: str = 'online_assessment') -> 'Application':
+    def create(cls, job_id: str, applicant_name: str, email: str, cv: StoredCv, current_stage: str = 'online_assessment', applicant_id: str | None = None) -> 'Application':
         return cls(
             id=str(uuid4()),
             job_id=job_id,
@@ -41,6 +59,7 @@ class Application:
             status='pending',
             created_at=datetime.now(timezone.utc).isoformat(),
             current_stage=current_stage,
+            applicant_id=applicant_id,
         )
 
     def to_dict(self) -> dict:

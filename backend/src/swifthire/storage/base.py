@@ -27,3 +27,11 @@ class CVStorage(ABC):
     @abstractmethod
     def save(self, file: BinaryIO, content_type: str) -> StoredObject:
         raise NotImplementedError
+
+    @abstractmethod
+    def read(self, object_key: str) -> bytes | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def delete(self, object_key: str) -> None:
+        raise NotImplementedError

@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from swifthire import create_app
+from swifthire.notifications.brevo import BrevoEmailSender
 from swifthire.notifications.resend import ResendEmailSender
 
 
@@ -100,23 +101,23 @@ def test_transport_timeout_returns_failed():
     assert result.status == 'failed'
 
 
-def test_app_configures_email_sender_from_settings():
+def test_app_configures_brevo_email_sender_from_settings():
     app = create_app({
         'TESTING': True,
-        'RESEND_API_KEY': 'configured-key',
-        'RESEND_FROM_EMAIL': 'SwiftHyre <verified@example.com>',
+        'BREVO_API_KEY': 'configured-key',
+        'BREVO_FROM_EMAIL': 'SwiftHyre <verified@example.com>',
     })
     sender = app.extensions['email_sender']
-    response = BytesIO(b'{"id":"email_configured"}')
+    response = BytesIO(b'{"messageId":"email_configured"}')
 
-    with patch('swifthire.notifications.resend.urlopen', return_value=response) as urlopen:
+    with patch('swifthire.notifications.brevo.urlopen', return_value=response) as urlopen:
         with app.app_context():
             result = sender.send('candidate@example.com', 'Subject', 'Message', 'key')
 
     request = urlopen.call_args.args[0]
     headers = {key.lower(): value for key, value in request.header_items()}
-    assert isinstance(sender, ResendEmailSender)
+    assert isinstance(sender, BrevoEmailSender)
     assert app.config['FRONTEND_BASE_URL'] == 'http://localhost:5173'
-    assert headers['authorization'] == 'Bearer configured-key'
-    assert json.loads(request.data)['from'] == 'SwiftHyre <verified@example.com>'
+    assert headers['api-key'] == 'configured-key'
+    assert json.loads(request.data)['sender'] == {'name': 'SwiftHyre', 'email': 'verified@example.com'}
     assert result.message_id == 'email_configured'

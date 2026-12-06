@@ -12,24 +12,45 @@ class ResumeMatcher:
     def match(self, job_description: str, resume_text: str) -> MatchResult:
         if self.provider is not None:
             try:
-                self.provider.complete(job_description=job_description, resume_text=resume_text)
-            except Exception:
+                output = self.provider.complete(job_description=job_description, resume_text=resume_text)
+                if not isinstance(output, dict):
+                    raise ValueError('model response must be an object')
+                score = output.get('score')
+                summary = output.get('summary')
+                criteria = output.get('criteria')
+                if not isinstance(score, int) or not isinstance(summary, str) or not summary.strip() or not isinstance(criteria, list):
+                    raise ValueError('model response is missing required fields')
+                normalized_criteria = [CriterionResult(
+                    name=item['name'], score=item['score'], evidence=item['evidence'], reason=item['reason'],
+                ) for item in criteria if isinstance(item, dict)]
+                if len(normalized_criteria) != len(criteria):
+                    raise ValueError('model response contains invalid criteria')
+                return MatchResult(score=score, criteria=normalized_criteria, summary=summary.strip(), status='ok')
+            except Exception as error:
+                reason = str(error).strip()
+                summary = 'AI screening failed.'
+                if reason:
+                    summary = f'{summary} {reason}'
                 return MatchResult(
                     score=None,
                     criteria=[],
-                    summary='Screening failed; please retry or ask for review.',
+                    summary=summary,
                     status='screening_failed',
                 )
 
-        tokens = [token for token in (job_description + ' ' + resume_text).lower().split() if token]
-        if not tokens:
+        job_terms = {token.strip('.,:;!?()[]{}"\'').lower() for token in job_description.split()}
+        resume_terms = {token.strip('.,:;!?()[]{}"\'').lower() for token in resume_text.split()}
+        job_terms = {term for term in job_terms if len(term) > 2 and term.isalpha()}
+        matched_terms = job_terms & resume_terms
+        if not job_terms:
             return MatchResult(score=0, criteria=[], summary='No relevant content found.', status='ok')
 
-        score = min(100, max(0, len({token for token in tokens if token and token.isalpha()}) // 4))
+        score = min(100, round(len(matched_terms) / len(job_terms) * 100))
         criterion = CriterionResult(
-            name='Role fit',
+            name='Keyword overlap',
             score=score,
-            evidence=f'Matched {len({token for token in tokens if token.isalpha()})} relevant terms across the job description and resume.',
-            reason='Relevant experience appears aligned with the role requirements.',
+            evidence=f"Matched job-description terms: {', '.join(sorted(matched_terms)) or 'none'}.",
+            reason='This is a basic keyword comparison and should be reviewed alongside the full CV.',
         )
-        return MatchResult(score=score, criteria=[criterion], summary='Strong fit for the role.', status='ok')
+        summary = 'Strong keyword overlap.' if score >= 70 else 'Partial keyword overlap.' if score >= 35 else 'Low keyword overlap.'
+        return MatchResult(score=score, criteria=[criterion], summary=summary, status='ok')

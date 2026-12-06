@@ -31,12 +31,17 @@ def _decision_context(application_id: str, job_id: str | None = None):
     return recruiter_id, job, application, None
 
 
-@workflow_bp.post('/jobs/<job_id>/applications/<application_id>/decisions')
-def create_decision(job_id: str, application_id: str):
-    recruiter_id, job, application, error = _decision_context(application_id, job_id)
-    if error is not None:
-        return error
+def _decision_payload(record, application) -> dict:
+    return {
+        **record.to_dict(),
+        'application_status': application.status,
+        'rejected_stage': application.rejected_stage,
+        'rejection_email_status': application.rejection_email_status,
+        'rejection_email_error': application.rejection_email_error,
+    }
 
+
+def _handle_create_decision(recruiter_id: str, job_id: str, application_id: str):
     data = request.get_json(silent=True) or {}
     decision = data.get('decision')
     expected_stage = data.get('expected_stage')
@@ -49,7 +54,8 @@ def create_decision(job_id: str, application_id: str):
     service = get_workflow_service()
     existing = service.get_existing_decision(job_id, application_id, idempotency_key)
     if existing is not None:
-        return jsonify(existing.to_dict()), 200
+        current_app_obj = get_application_service().get_by_id(application_id)
+        return jsonify(_decision_payload(existing, current_app_obj)), 200
 
     try:
         record = service.decide(
@@ -65,56 +71,28 @@ def create_decision(job_id: str, application_id: str):
         return jsonify({'error': str(exc)}), 404
     except PermissionError:
         return jsonify({'error': 'forbidden'}), 403
-    except TransitionConflict:
-        return jsonify({'error': 'invalid transition'}), 409
+    except TransitionConflict as exc:
+        return jsonify({'error': str(exc)}), 409
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
 
-    response = jsonify(record.to_dict())
+    updated_application = get_application_service().get_by_id(application_id)
+    response = jsonify(_decision_payload(record, updated_application))
     response.status_code = 201
     return response
+
+
+@workflow_bp.post('/jobs/<job_id>/applications/<application_id>/decisions')
+def create_decision(job_id: str, application_id: str):
+    recruiter_id, _job, _application, error = _decision_context(application_id, job_id)
+    if error is not None:
+        return error
+    return _handle_create_decision(recruiter_id, job_id, application_id)
 
 
 @workflow_bp.post('/applications/<application_id>/decisions')
 def create_decision_alias(application_id: str):
-    recruiter_id, job, application, error = _decision_context(application_id)
+    recruiter_id, _job, application, error = _decision_context(application_id)
     if error is not None:
         return error
-
-    data = request.get_json(silent=True) or {}
-    decision = data.get('decision')
-    expected_stage = data.get('expected_stage')
-    idempotency_key = data.get('idempotency_key')
-    recommendation_score = data.get('recommendation_score')
-    job_id = application.job_id
-
-    if decision is None or expected_stage is None:
-        return jsonify({'error': 'decision and expected_stage are required'}), 400
-
-    service = get_workflow_service()
-    existing = service.get_existing_decision(job_id, application_id, idempotency_key)
-    if existing is not None:
-        return jsonify(existing.to_dict()), 200
-
-    try:
-        record = service.decide(
-            job_id=job_id,
-            application_id=application_id,
-            recruiter_id=recruiter_id,
-            decision=decision,
-            expected_stage=expected_stage,
-            idempotency_key=idempotency_key,
-            recommendation_score=recommendation_score,
-        )
-    except LookupError as exc:
-        return jsonify({'error': str(exc)}), 404
-    except PermissionError:
-        return jsonify({'error': 'forbidden'}), 403
-    except TransitionConflict:
-        return jsonify({'error': 'invalid transition'}), 409
-    except ValueError as exc:
-        return jsonify({'error': str(exc)}), 400
-
-    response = jsonify(record.to_dict())
-    response.status_code = 201
-    return response
+    return _handle_create_decision(recruiter_id, application.job_id, application_id)

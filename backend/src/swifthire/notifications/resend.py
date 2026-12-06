@@ -23,7 +23,16 @@ class ResendEmailSender(EmailSender):
         self.from_email = from_email
         self.timeout_seconds = timeout_seconds
 
-    def send(self, to: str, subject: str, text: str, idempotency_key: str) -> SendResult:
+    def send(
+        self,
+        to: str,
+        subject: str,
+        text: str,
+        idempotency_key: str,
+        *,
+        html: str | None = None,
+        inline_images: dict[str, bytes] | None = None,
+    ) -> SendResult:
         if not self.api_key or not self.from_email:
             return SendResult(status='failed', error='email sender is not configured')
         if not to or not subject or not text or not idempotency_key:
@@ -36,6 +45,7 @@ class ResendEmailSender(EmailSender):
                 'to': [to],
                 'subject': subject,
                 'text': text,
+                **({'html': html} if html else {}),
             }).encode('utf-8'),
             headers={
                 'Authorization': f'Bearer {self.api_key}',
@@ -49,7 +59,13 @@ class ResendEmailSender(EmailSender):
             with urlopen(request, timeout=self.timeout_seconds) as response:
                 body = json.loads(response.read().decode('utf-8'))
         except HTTPError as error:
-            return SendResult(status='failed', error=f'email provider rejected request (HTTP {error.code})')
+            try:
+                error_body = json.loads(error.read().decode('utf-8'))
+                detail = error_body.get('message') if isinstance(error_body, dict) else None
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                detail = None
+            suffix = f': {detail}' if isinstance(detail, str) and detail else ''
+            return SendResult(status='failed', error=f'email provider rejected request (HTTP {error.code}){suffix}')
         except TimeoutError:
             return SendResult(status='failed', error='email provider request timed out')
         except URLError:

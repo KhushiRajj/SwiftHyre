@@ -59,7 +59,7 @@ def invite_application(job_id: str, application_id: str):
         return jsonify({'error': 'invalid invitation request'}), 400
     stage = payload.get('stage', 'online_assessment')
     if (
-        stage != 'online_assessment'
+        stage not in {'online_assessment', 'coding_assessment'}
         or stage not in job.stage_order
         or getattr(application, 'current_stage', None) != stage
         or application.status == 'rejected'
@@ -72,10 +72,11 @@ def invite_application(job_id: str, application_id: str):
     except ValueError:
         return jsonify({'error': 'an active or completed assessment already exists'}), 409
 
-    candidate_url = (
-        f"{current_app.config['FRONTEND_BASE_URL'].rstrip('/')}"
-        f"/assessments/{quote(assessment.token, safe='')}"
-    )
+    if stage == 'coding_assessment':
+        candidate_path = f"/jobs/{quote(job.public_slug, safe='')}/coding-challenges?token={quote(assessment.token, safe='')}"
+    else:
+        candidate_path = f"/assessments/{quote(assessment.token, safe='')}"
+    candidate_url = f"{current_app.config['FRONTEND_BASE_URL'].rstrip('/')}{candidate_path}"
     sender: EmailSender = current_app.extensions['email_sender']
     result: SendResult = sender.send(
         application.email,
@@ -90,6 +91,7 @@ def invite_application(job_id: str, application_id: str):
         assessment.status = 'not_sent'
         assessment.sent_at = ''
         assessment.delivery_error = result.error or 'Email request failed.'
+        service.save()
 
     response = {
         'id': assessment.id,

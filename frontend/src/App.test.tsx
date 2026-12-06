@@ -16,10 +16,10 @@ describe('App', () => {
     window.history.replaceState({}, '', '/');
   });
 
-  it('renders the SwiftHyre heading', () => {
+  it('renders the hiring landing page and recruiter entry points', () => {
     render(<App />);
 
-    expect(screen.getByRole('heading', { name: 'SwiftHyre' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'A calmer, clearer way to hire.' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Recruiter jobs' }))
       .toHaveAttribute('href', '/recruiter/jobs');
   });
@@ -29,7 +29,7 @@ describe('App', () => {
 
     render(<App />);
 
-    expect(screen.getByRole('link', { name: 'Recruiter jobs' }))
+    expect(screen.getByRole('link', { name: 'Go to recruiter jobs' }))
       .toHaveAttribute('href', '/recruiter/jobs');
   });
 
@@ -68,13 +68,40 @@ describe('App', () => {
     );
   });
 
+  it('creates a published sample job for the signed-in recruiter', async () => {
+    window.history.pushState({}, '', '/recruiter/jobs');
+    const sample = {
+      id: 'sample-job',
+      title: 'Product Designer (SwiftHyre sample)',
+      status: 'published',
+      public_slug: 'product-designer-swifthire-sample',
+    };
+    const fetchMock = vi.spyOn(window, 'fetch')
+      .mockResolvedValueOnce(response([]))
+      .mockResolvedValueOnce(response(sample, 201))
+      .mockResolvedValueOnce(response([sample]));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Create sample job' }));
+
+    expect(await screen.findByRole('link', { name: 'Public listing' }))
+      .toHaveAttribute('href', '/jobs/product-designer-swifthire-sample');
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/recruiter/jobs',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string)).toMatchObject({
+      status: 'published',
+      stage_order: ['online_assessment', 'coding_assessment'],
+    });
+  });
+
   it('creates a recruiter account through the auth route', async () => {
     window.history.pushState({}, '', '/auth');
-    const fetchMock = vi.spyOn(window, 'fetch').mockResolvedValue({
-      ok: true,
-      status: 201,
-      json: async () => ({ user: { id: 'recruiter-1' } }),
-    } as Response);
+    const fetchMock = vi.spyOn(window, 'fetch')
+      .mockResolvedValueOnce(response({ user: { id: 'recruiter-1' } }, 201))
+      .mockResolvedValueOnce(response([]));
 
     render(<App />);
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Recruiter' } });
@@ -87,7 +114,26 @@ describe('App', () => {
       '/api/auth/register',
       expect.objectContaining({ method: 'POST', credentials: 'include' }),
     );
-    expect(await screen.findByRole('status')).toHaveTextContent('Account created.');
+    expect(await screen.findByRole('heading', { name: 'Jobs' })).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/recruiter/jobs');
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/recruiter/jobs', expect.any(Object));
+  });
+
+  it('redirects an authenticated recruiter after login', async () => {
+    window.history.pushState({}, '', '/auth');
+    const fetchMock = vi.spyOn(window, 'fetch')
+      .mockResolvedValueOnce(response({ user: { id: 'recruiter-1' } }))
+      .mockResolvedValueOnce(response([]));
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Already have an account?' }));
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'recruiter@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    expect(await screen.findByRole('heading', { name: 'Jobs' })).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/recruiter/jobs');
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/auth/login', expect.objectContaining({ method: 'POST' }));
   });
 
   it('creates a recruiter challenge through the coding editor route', async () => {

@@ -8,6 +8,7 @@ from swifthire.coding.runner import ExecutionResult
 from swifthire.coding.service import CodingChallengeService
 from swifthire.jobs.service import get_job_service
 from swifthire.workflow.service import get_workflow_service
+from _auth_helpers import register_verified_user
 
 
 class FakeRunner:
@@ -19,13 +20,7 @@ class FakeRunner:
 
 
 def _register_recruiter(client, email: str):
-    response = client.post('/api/auth/register', json={
-        'name': 'Recruiter',
-        'email': email,
-        'password': 'secret123',
-    })
-    assert response.status_code == 201
-    return response.get_json()['user']
+    return register_verified_user(client, 'Recruiter', email)
 
 
 def _create_job(client, title='Senior Designer', slug='senior-designer'):
@@ -40,7 +35,9 @@ def _create_job(client, title='Senior Designer', slug='senior-designer'):
 
 
 def _apply(client, slug: str, email: str):
-    response = client.post(
+    candidate = client.application.test_client()
+    register_verified_user(candidate, 'Jane Candidate', email, role='applicant')
+    response = candidate.post(
         f'/api/public/jobs/{slug}/applications',
         data={
             'name': 'Jane Candidate',
@@ -78,16 +75,8 @@ def test_dashboard_is_scoped_to_job_owner():
     owner_job = _create_job(owner_client, title='Product Designer', slug='product-designer')
     other_job = _create_job(other_client, title='Data Analyst', slug='data-analyst')
 
-    owner_client.post(f"/api/public/jobs/{owner_job['public_slug']}/applications", data={
-        'name': 'Candidate One',
-        'email': 'candidate-one@example.com',
-        'cv': (BytesIO(b'%PDF-1.4\nBT\n(Resume) Tj\nET\n%%EOF'), 'resume.pdf', 'application/pdf'),
-    }, content_type='multipart/form-data')
-    other_client.post(f"/api/public/jobs/{other_job['public_slug']}/applications", data={
-        'name': 'Candidate Two',
-        'email': 'candidate-two@example.com',
-        'cv': (BytesIO(b'%PDF-1.4\nBT\n(Resume) Tj\nET\n%%EOF'), 'resume.pdf', 'application/pdf'),
-    }, content_type='multipart/form-data')
+    _apply(owner_client, owner_job['public_slug'], 'candidate-one@example.com')
+    _apply(other_client, other_job['public_slug'], 'candidate-two@example.com')
 
     dashboard = owner_client.get(f"/api/recruiter/jobs/{owner_job['id']}/dashboard")
     assert dashboard.status_code == 200
@@ -105,13 +94,24 @@ def test_dashboard_counts_only_returned_candidates():
     job = _create_job(client, title='UX Researcher', slug='ux-researcher')
 
     for index in range(3):
-        _apply(client, job['public_slug'], f'candidate-{index}@example.com')
+        app_id = _apply(client, job['public_slug'], f'candidate-{index}@example.com')['id']
 
     response = client.get(f"/api/recruiter/jobs/{job['id']}/dashboard")
     assert response.status_code == 200
     payload = response.get_json()
     assert payload['counts']['total'] == len(payload['candidates']) == 3
+    assert payload['counts']['active'] == 3
+    assert payload['counts']['rejected'] == 0
     assert sum(payload['counts']['by_status'].values()) == payload['counts']['total']
+    reject_res = client.post(
+        f"/api/recruiter/jobs/{job['id']}/applications/{app_id}/decisions",
+        json={'decision': 'reject', 'expected_stage': 'online_assessment'},
+    )
+    assert reject_res.status_code == 201
+    after_reject = client.get(f"/api/recruiter/jobs/{job['id']}/dashboard").get_json()
+    assert after_reject['counts']['total'] == 3
+    assert after_reject['counts']['active'] == 2
+    assert after_reject['counts']['rejected'] == 1
 
 
 def test_stage_result_states_do_not_invent_scores():
@@ -155,6 +155,13 @@ def test_decision_action_delegates_to_phase3_service():
     job = _create_job(client, title='Operations Manager', slug='operations-manager')
     application = _apply(client, job['public_slug'], 'ops@example.com')
 
+    # Simulate CV screening passed before advancing from online_assessment to coding_assessment
+    with app.app_context():
+        app_service = get_application_service()
+        app_obj = app_service.get_by_id(application['id'])
+        app_obj.screening_result = {'score': 88, 'eligible': True, 'status': 'ok', 'criteria': [], 'summary': 'Strong match'}
+        app_service.save()
+
     response = client.post(
         f"/api/recruiter/applications/{application['id']}/decisions",
         json={'decision': 'advance', 'expected_stage': 'online_assessment'},
@@ -195,8 +202,7 @@ def test_missing_and_failed_results_have_no_score():
     assert stages['online_assessment']['score'] is None
     assert stages['coding_assessment']['state'] == 'unavailable'
     assert stages['coding_assessment']['score'] is None
-    assert stages['voice_interview']['state'] == 'not_configured'
-    assert stages['voice_interview']['score'] is None
+    assert 'voice_interview' not in stages
 
 
 def test_completed_assessment_and_coding_results_are_aggregated():
@@ -263,6 +269,11 @@ def test_decisions_are_listed_without_private_workflow_access():
     application = _apply(client, job['public_slug'], 'decision-history@example.com')
 
     with app.app_context():
+        app_service = get_application_service()
+        app_obj = app_service.get_by_id(application['id'])
+        app_obj.screening_result = {'score': 88, 'eligible': True, 'status': 'ok', 'criteria': [], 'summary': 'Strong match'}
+        app_service.save()
+
         get_workflow_service().decide(
             job_id=job['id'],
             application_id=application['id'],
@@ -303,6 +314,8 @@ def test_available_actions_follow_application_stage_and_status():
 
     with app.app_context():
         record.status = 'pending'
+        # Set up screening to make advance action available
+        record.screening_result = {'score': 88, 'eligible': True, 'status': 'ok', 'criteria': [], 'summary': 'Strong match'}
 
     response = client.get(f"/api/recruiter/jobs/{job['id']}/dashboard")
     assert response.status_code == 200
@@ -387,3 +400,31 @@ def test_dashboard_projects_latest_assessment_invitation_without_private_data():
     )
     assert 'private-answer-marker' not in serialized
     assert 'private-key-marker' not in serialized
+
+
+
+def test_dashboard_heals_rejected_stage_with_stale_status():
+    app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
+    client = app.test_client()
+    _register_recruiter(client, 'heal-owner@example.com')
+    job = _create_job(client, title='Data Engineer', slug='data-engineer')
+    app_a = _apply(client, job['public_slug'], 'active-de@example.com')
+    app_b = _apply(client, job['public_slug'], 'stale-rejected@example.com')
+
+    with app.app_context():
+        service = get_application_service()
+        rec = service.get_by_id(app_b['id'])
+        rec.status = 'screening_eligible'
+        rec.current_stage = 'rejected'
+        rec.rejected_stage = 'coding_assessment'
+        service.save()
+
+    dashboard = client.get(f"/api/recruiter/jobs/{job['id']}/dashboard")
+    assert dashboard.status_code == 200
+    payload = dashboard.get_json()
+    assert payload['counts']['total'] == 2
+    assert payload['counts']['active'] == 1
+    assert payload['counts']['rejected'] == 1
+    by_id = {c['application_id']: c for c in payload['candidates']}
+    assert by_id[app_a['id']]['status'] != 'rejected'
+    assert by_id[app_b['id']]['status'] == 'rejected'

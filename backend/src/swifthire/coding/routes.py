@@ -1,11 +1,17 @@
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, request, session
+import hmac
+from datetime import datetime, timezone
+
+from flask import Blueprint, current_app, jsonify, request, session
 
 from ..applications.service import get_application_service
 from ..assessments.service import get_assessment_service
 from ..jobs.service import get_job_service
+from .playlogix import PlaylogixClient, PlaylogixError
 from .service import MAX_SOURCE_BYTES, SubmissionInProgress, get_coding_service
+
+_ACTIVE_CODING_STAGES = {'coding_assessment', 'coding_assessment_2'}
 
 coding_bp = Blueprint('coding', __name__, url_prefix='/api')
 
@@ -141,6 +147,7 @@ def submit_challenge(challenge_id: str):
         assessment.used_token = True
         assessment.status = 'submitted'
         assessment.score = submission.score_percentage
+        get_assessment_service().save()
 
     response = jsonify(submission.to_dict())
     response.status_code = 201 if existing is None else 200
@@ -172,3 +179,149 @@ def list_challenge_submissions(job_id: str, challenge_id: str):
         if application is not None:
             results.append(submission.to_recruiter_dict(application.applicant_name))
     return jsonify(results)
+
+
+def _verify_playlogix_webhook_secret() -> bool:
+    mode = str(current_app.config.get('PLAYLOGIX_MODE') or 'mock').strip().lower()
+    secret = str(current_app.config.get('PLAYLOGIX_WEBHOOK_SECRET') or '')
+    if mode == 'live' and not secret.strip():
+        return False
+    if not secret.strip():
+        return True
+
+    x_secret = request.headers.get('X-Playlogix-Secret')
+    auth_header = request.headers.get('Authorization', '')
+    bearer_secret = auth_header[7:].strip() if auth_header.lower().startswith('bearer ') else None
+    secret_bytes = secret.encode('utf-8')
+    matched_x = x_secret is not None and hmac.compare_digest(x_secret.encode('utf-8'), secret_bytes)
+    matched_bearer = bearer_secret is not None and hmac.compare_digest(bearer_secret.encode('utf-8'), secret_bytes)
+    return matched_x or matched_bearer
+
+
+def _locate_playlogix_application(
+    app_service,
+    provider_assessment_id: str | None,
+    candidate_id: str | None,
+):
+    if provider_assessment_id:
+        for application in app_service._applications_by_id.values():
+            assessments = application.playlogix_assessments
+            if isinstance(assessments, dict):
+                for stage_key, assessment in assessments.items():
+                    if (
+                        isinstance(assessment, dict)
+                        and assessment.get('provider_assessment_id') == provider_assessment_id
+                    ):
+                        matched_stage = assessment.get('stage') or stage_key
+                        return application, matched_stage
+            single = application.playlogix_assessment
+            if isinstance(single, dict) and single.get('provider_assessment_id') == provider_assessment_id:
+                matched_stage = single.get('stage') or application.current_stage
+                return application, matched_stage
+
+    if candidate_id:
+        application = app_service.get_by_id(candidate_id)
+        if application is not None:
+            return application, application.current_stage
+
+    return None, None
+
+
+@coding_bp.post('/public/coding/playlogix/webhook')
+def playlogix_webhook():
+    if not _verify_playlogix_webhook_secret():
+        return jsonify({'error': 'unauthorized'}), 401
+
+    try:
+        parsed = PlaylogixClient.from_config(current_app.config).parse_result_payload(
+            request.get_data(),
+            request.content_type or '',
+        )
+    except PlaylogixError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+    app_service = get_application_service()
+    application, matched_stage = _locate_playlogix_application(
+        app_service,
+        parsed.get('provider_assessment_id'),
+        parsed.get('candidate_id'),
+    )
+    if application is None:
+        return jsonify({'error': 'application not found'}), 404
+
+    if (
+        matched_stage != application.current_stage
+        or application.current_stage not in _ACTIVE_CODING_STAGES
+        or application.status in {'accepted', 'rejected'}
+    ):
+        return jsonify({'error': 'stale or inactive coding assessment stage'}), 409
+
+    provider_id = parsed.get('provider_assessment_id')
+    existing_assessments = dict(application.playlogix_assessments or {})
+    existing_stage_assessment = existing_assessments.get(matched_stage)
+    existing_results = application.external_coding_results or {}
+    if (
+        provider_id
+        and isinstance(existing_stage_assessment, dict)
+        and existing_stage_assessment.get('provider_assessment_id') == provider_id
+        and existing_stage_assessment.get('status') == 'completed'
+        and matched_stage in existing_results
+    ):
+        return jsonify({
+            'status': application.status,
+            'external_coding_result': existing_results[matched_stage],
+            'duplicate': True,
+        }), 200
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if parsed.get('score') is None:
+        if parsed.get('status') == 'cancelled':
+            if isinstance(existing_stage_assessment, dict):
+                updated_stage = dict(existing_stage_assessment)
+                updated_stage['status'] = 'cancelled'
+                updated_stage['provider_status'] = 'cancelled'
+                updated_stage['synced_at'] = now_iso
+                existing_assessments[matched_stage] = updated_stage
+                application.playlogix_assessments = existing_assessments
+                application.playlogix_assessment = updated_stage
+            application.status = 'coding_not_passed'
+            app_service.save()
+            return jsonify({'status': 'cancelled'}), 200
+        return jsonify({'error': 'Playlogix result payload missing score.'}), 400
+    external_coding_result = {
+        'score': parsed['score'],
+        'summary': parsed['summary'],
+        'recorded_at': now_iso,
+        'provider': 'playlogix',
+        'raw_format': parsed['raw_format'],
+        'details': parsed['details'],
+    }
+    application.external_coding_result = external_coding_result
+    results_by_stage = dict(application.external_coding_results or {})
+    results_by_stage[matched_stage] = external_coding_result
+    application.external_coding_results = results_by_stage
+
+    assessments = dict(application.playlogix_assessments or {})
+    stage_assessment = assessments.get(matched_stage)
+    if isinstance(stage_assessment, dict):
+        updated_stage = dict(stage_assessment)
+        updated_stage['status'] = 'completed'
+        updated_stage['synced_at'] = now_iso
+        assessments[matched_stage] = updated_stage
+        application.playlogix_assessments = assessments
+        application.playlogix_assessment = updated_stage
+    elif isinstance(application.playlogix_assessment, dict):
+        updated_assessment = dict(application.playlogix_assessment)
+        updated_assessment['status'] = 'completed'
+        updated_assessment['synced_at'] = now_iso
+        application.playlogix_assessment = updated_assessment
+
+    job = get_job_service().get_by_id(application.job_id)
+    threshold = job.recommendation_threshold if job is not None else 75
+    application.status = 'coding_completed' if parsed['score'] >= threshold else 'coding_not_passed'
+    app_service.save()
+
+    return jsonify({
+        'status': application.status,
+        'external_coding_result': external_coding_result,
+    }), 200

@@ -1,16 +1,12 @@
 from swifthire import create_app
+from _auth_helpers import register_verified_user
 
 
 def test_job_routes_and_public_job_view():
     app = create_app({'TESTING': True, 'SECRET_KEY': 'test-secret-key'})
     client = app.test_client()
 
-    register = client.post('/api/auth/register', json={
-        'name': 'Alice Recruiter',
-        'email': 'alice@example.com',
-        'password': 'secret123',
-    })
-    assert register.status_code == 201
+    register_verified_user(client, 'Alice Recruiter', 'alice@example.com')
 
     created = client.post('/api/recruiter/jobs', json={
         'title': 'Senior Product Designer',
@@ -40,11 +36,7 @@ def test_job_routes_and_public_job_view():
     assert public_view.get_json()['title'] == 'Senior Product Designer'
 
     other_client = app.test_client()
-    other_client.post('/api/auth/register', json={
-        'name': 'Other Recruiter',
-        'email': 'other@example.com',
-        'password': 'secret123',
-    })
+    register_verified_user(other_client, 'Other Recruiter', 'other@example.com')
     owner_denied = other_client.get(f"/api/recruiter/jobs/{data['id']}")
     assert owner_denied.status_code == 403
 
@@ -55,3 +47,4 @@ def test_job_routes_and_public_job_view():
 
     missing = client.get('/api/public/jobs/missing-slug')
     assert missing.status_code == 404
+    assert data['recommendation_threshold'] == 60

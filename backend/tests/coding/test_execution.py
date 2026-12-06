@@ -10,6 +10,7 @@ from swifthire.assessments.service import get_assessment_service
 from swifthire.coding.models import CodingTestCase
 from swifthire.coding.runner import CodeRunner, ExecutionResult
 from swifthire.coding.service import CodingChallengeService
+from _auth_helpers import register_verified_user
 
 
 class FakeRunner:
@@ -39,13 +40,7 @@ class FakeHttpResponse:
 
 
 def _register_recruiter(client, email: str):
-    response = client.post('/api/auth/register', json={
-        'name': 'Recruiter',
-        'email': email,
-        'password': 'secret123',
-    })
-    assert response.status_code == 201
-    return response.get_json()['user']
+    return register_verified_user(client, 'Recruiter', email)
 
 
 def _create_job(client):
@@ -60,7 +55,9 @@ def _create_job(client):
 
 
 def _apply(client, slug='engineer'):
-    response = client.post(
+    candidate = client.application.test_client()
+    register_verified_user(candidate, 'Jane Candidate', 'jane@example.com', role='applicant')
+    response = candidate.post(
         f'/api/public/jobs/{slug}/applications',
         data={
             'name': 'Jane Candidate',

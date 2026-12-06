@@ -1,10 +1,34 @@
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, request, session
+from datetime import date
+from urllib.parse import urlparse
+
+from flask import Blueprint, current_app, jsonify, request, session
 
 from .service import get_job_service
 
 jobs_bp = Blueprint('jobs', __name__, url_prefix='/api')
+
+
+def _validate_company_and_openings(data):
+    for field in ('company_website', 'company_linkedin'):
+        value = str(data.get(field, '') or '').strip()
+        if value:
+            parsed = urlparse(value)
+            if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
+                return f'{field} must be a valid http or https URL'
+    if 'openings_count' in data:
+        try:
+            if int(data['openings_count']) < 1:
+                return 'openings_count must be at least 1'
+        except (TypeError, ValueError):
+            return 'openings_count must be a positive integer'
+    if data.get('application_deadline'):
+        try:
+            date.fromisoformat(str(data['application_deadline']))
+        except ValueError:
+            return 'application_deadline must be a valid date'
+    return None
 
 
 def _require_recruiter():
@@ -26,6 +50,19 @@ def create_job():
     description = (data.get('description') or '').strip()
     if not title or not description:
         return jsonify({'error': 'title and description are required'}), 400
+    metadata_error = _validate_company_and_openings(data)
+    if metadata_error:
+        return jsonify({'error': metadata_error}), 400
+    coding_url = str(data.get('coding_assessment_url', '')).strip()
+    stages = data.get('stage_order') or []
+    if not isinstance(stages, list) or any(not isinstance(stage, str) for stage in stages):
+        return jsonify({'error': 'stage_order must be a list of stage names'}), 400
+    if 'ai_interview' in stages and 'coding_assessment' in stages and not coding_url and not current_app.config.get('PLAYLOGIX_MODE'):
+        return jsonify({'error': 'coding_assessment_url is required when an AI interview stage is configured'}), 400
+    if coding_url:
+        parsed = urlparse(coding_url)
+        if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
+            return jsonify({'error': 'external coding assessment link must be a valid http or https URL'}), 400
 
     status = data.get('status', 'draft')
     public_slug = (data.get('public_slug') or None)
@@ -37,6 +74,12 @@ def create_job():
         public_slug=public_slug,
         stage_order=data.get('stage_order'),
         recommendation_threshold=data.get('recommendation_threshold'),
+        coding_assessment_url=coding_url,
+        company_name=str(data.get('company_name', '')).strip(),
+        company_website=str(data.get('company_website', '')).strip(),
+        company_linkedin=str(data.get('company_linkedin', '')).strip(),
+        openings_count=data.get('openings_count', 1),
+        application_deadline=str(data.get('application_deadline', '')).strip(),
     )
     response = jsonify(job.to_dict())
     response.status_code = 201
@@ -76,12 +119,41 @@ def update_job(job_id: str):
         return jsonify({'error': 'authentication required'}), 401
 
     data = request.get_json(silent=True) or {}
+    metadata_error = _validate_company_and_openings(data)
+    if metadata_error:
+        return jsonify({'error': metadata_error}), 400
+    stage_order = data.get('stage_order')
+    if stage_order is not None and (not isinstance(stage_order, list) or any(not isinstance(stage, str) for stage in stage_order)):
+        return jsonify({'error': 'stage_order must be a list of stage names'}), 400
+    if 'coding_assessment_url' in data and data['coding_assessment_url']:
+        parsed = urlparse(str(data['coding_assessment_url']).strip())
+        if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
+            return jsonify({'error': 'external coding assessment link must be a valid http or https URL'}), 400
+    job = service.get_by_id(job_id)
+    final_stages = stage_order if stage_order is not None else (job.stage_order if job else [])
+    final_coding_url = str(data.get('coding_assessment_url', job.coding_assessment_url if job else '')).strip()
+    if 'ai_interview' in final_stages and 'coding_assessment' in final_stages and not final_coding_url and not current_app.config.get('PLAYLOGIX_MODE'):
+        return jsonify({'error': 'coding_assessment_url is required when an AI interview stage is configured'}), 400
     try:
         job = service.update_job(job_id, recruiter_id, **data)
     except ValueError:
         return jsonify({'error': 'forbidden'}), 403
 
     return jsonify(job.to_dict())
+
+
+@jobs_bp.delete('/recruiter/jobs/<job_id>')
+def delete_job(job_id: str):
+    recruiter_id = _require_recruiter()
+    if recruiter_id is None:
+        return jsonify({'error': 'authentication required'}), 401
+    try:
+        get_job_service().delete_job(job_id, recruiter_id)
+    except ValueError:
+        return jsonify({'error': 'job not found'}), 404
+    except RuntimeError as error:
+        return jsonify({'error': str(error)}), 409
+    return jsonify({'deleted': True})
 
 
 @jobs_bp.get('/public/jobs/<slug>')
@@ -91,4 +163,28 @@ def public_job(slug: str):
     if job is None or job.status != 'published':
         return jsonify({'error': 'job not found'}), 404
 
-    return jsonify(job.to_dict())
+    return jsonify({
+        'id': job.id, 'title': job.title, 'description': job.description,
+        'status': job.status, 'public_slug': job.public_slug,
+        'company_name': job.company_name, 'company_website': job.company_website,
+        'company_linkedin': job.company_linkedin, 'openings_count': job.openings_count,
+        'application_deadline': job.application_deadline,
+    })
+
+
+@jobs_bp.get('/public/jobs')
+def list_public_jobs():
+    today = date.today().isoformat()
+    jobs = get_job_service().list_public_jobs(today)
+    return jsonify([{
+        'id': job.id,
+        'title': job.title,
+        'description': job.description,
+        'status': job.status,
+        'public_slug': job.public_slug,
+        'company_name': job.company_name,
+        'company_website': job.company_website,
+        'company_linkedin': job.company_linkedin,
+        'openings_count': job.openings_count,
+        'application_deadline': job.application_deadline,
+    } for job in jobs])

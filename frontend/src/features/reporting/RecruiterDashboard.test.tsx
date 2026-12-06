@@ -117,7 +117,7 @@ describe('RecruiterDashboard', () => {
       />
     );
 
-    expect(screen.getByText(/ai recommendation/i)).toBeInTheDocument();
+    expect(screen.getByText(/cv match estimate/i)).toBeInTheDocument();
     expect(screen.getByText(/recruiter decision/i)).toBeInTheDocument();
     expect(screen.getByText(/strong fit for the role/i)).toBeInTheDocument();
     expect(screen.getByText(/advance/i)).toBeInTheDocument();

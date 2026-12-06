@@ -8,16 +8,11 @@ from swifthire import create_app
 from swifthire.applications.service import get_application_service
 from swifthire.assessments.service import AssessmentService, get_assessment_service
 from swifthire.notifications.base import SendResult
+from _auth_helpers import register_verified_user
 
 
 def _register_recruiter(client, email='recruiter@example.com'):
-    response = client.post('/api/auth/register', json={
-        'name': 'Recruiter One',
-        'email': email,
-        'password': 'secret123',
-    })
-    assert response.status_code == 201
-    return response
+    return register_verified_user(client, 'Recruiter One', email)
 
 
 def _publish_job(client, job_name='Senior Designer', slug='senior-designer'):
@@ -32,7 +27,9 @@ def _publish_job(client, job_name='Senior Designer', slug='senior-designer'):
 
 
 def _apply(client, slug='senior-designer', name='Jane Candidate', email='jane@example.com'):
-    return client.post(
+    candidate = client.application.test_client()
+    register_verified_user(candidate, name, email, role='applicant')
+    return candidate.post(
         f'/api/public/jobs/{slug}/applications',
         data={
             'name': name,

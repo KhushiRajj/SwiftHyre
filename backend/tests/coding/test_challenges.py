@@ -1,14 +1,9 @@
 from swifthire import create_app
+from _auth_helpers import register_verified_user
 
 
 def _register_recruiter(client, email: str):
-    response = client.post('/api/auth/register', json={
-        'name': 'Recruiter',
-        'email': email,
-        'password': 'secret123',
-    })
-    assert response.status_code == 201
-    return response.get_json()['user']
+    return register_verified_user(client, 'Recruiter', email)
 
 
 def _create_job(client, title='Frontend Engineer', slug='frontend-engineer', status='published'):

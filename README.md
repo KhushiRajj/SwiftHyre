@@ -1,10 +1,30 @@
 # SwiftHyre
 
-SwiftHyre is a recruiter-focused hiring platform with recruiter-managed jobs,
-candidate applications, assessments, and review workflows. The prototype uses
-in-memory service stores; it is not production-ready or persistent yet.
+SwiftHyre is a hiring platform with recruiter and applicant accounts, verified
+email, resume screening, external coding assessments, and AI interviews. Local development
+stores service data and uploaded CVs in `backend/instance/swifthire.sqlite3` so
+they survive backend restarts. This local setup is intended for development,
+not production deployment.
+
+See [the implementation status](docs/IMPLEMENTATION_STATUS.md) for a code-based
+summary of implemented features, current limitations, and remaining work. The
+dated plans under `docs/superpowers/plans` are historical proposals; their
+unchecked boxes are not a current feature checklist.
+See [AI model options](docs/AI_MODEL_OPTIONS.md) for the current HR and voice
+model recommendation and provider data-use notes.
 
 ## Local development
+
+On Windows, run `run.bat` from the repository root to start the backend,
+screening worker, and frontend in separate terminal windows. It creates the Python virtual
+environment and installs missing dependencies on first run. Python 3.11 and
+Node.js 18 or newer are required. If a root `.env` file exists, the launcher
+loads its variables for the application processes.
+
+The local `run.bat` launcher enables email test mode by default. Messages are
+captured in the app's **Email test inbox** at `/dev/email-outbox`; no email
+provider is contacted. Set `EMAIL_TEST_MODE=false` in `.env` to use Brevo
+instead. The local email inbox endpoint is available only from localhost.
 
 ### Backend
 
@@ -25,21 +45,74 @@ npm install
 npm test -- --run
 ```
 
-### Local Postgres
+### Local data
 
 ```bash
-docker compose up -d postgres
+Copy-Item .env.example .env
 ```
 
-Copy `.env.example` to `.env` and adjust local values before running the full application stack.
+SwiftHyre currently uses SQLite for local persistence. The PostgreSQL service in
+`compose.yaml` is not connected to the application yet. Set
+`SWIFTHYRE_DATA_PATH` to change the SQLite database location.
+Candidate CVs and applicant documents are stored outside the web root under
+`backend/instance/private_uploads` by default. Set `SWIFTHYRE_CV_UPLOAD_PATH`
+and `SWIFTHYRE_DOCUMENT_UPLOAD_PATH` to move those directories.
+
+### Provider configuration
+
+`BREVO_API_KEY` and `BREVO_FROM_EMAIL` must be configured in the root `.env`.
+Create the API key in Brevo, register and verify the sender address, then set
+`BREVO_FROM_EMAIL` to that address (for example,
+`SwiftHyre <hiring@yourdomain.com>`). Brevo requires a registered, verified
+sender; domain authentication is recommended for reliable delivery. Registration
+verification, shortlist, and interview emails all use this sender. Restart
+`run.bat` after changing `.env`.
+
+Resume screening and interview generation use Groq's OpenAI-compatible chat
+completions API. Set `GROQ_API_KEY` in the root `.env`; the default endpoint is
+`https://api.groq.com/openai/v1/chat/completions` and the default model is
+`openai/gpt-oss-120b`. Override `SWIFTHYRE_MODEL_ENDPOINT` or
+`SWIFTHYRE_MODEL_NAME` only when selecting another compatible endpoint or model.
+Model output is a review aid; recruiters should check its evidence and the
+original CV. Screening sends extracted CV text and the job description to Groq.
+The HR round assistant also uses this model endpoint to draft recruiter
+questions and summarize job-related evidence. See
+[AI model options](docs/AI_MODEL_OPTIONS.md) for provider and data-use notes.
+
+The optional live voice interview uses Gemini Live. Set `GEMINI_API_KEY` to
+enable it. Use a paid provider tier with appropriate data-processing terms for
+candidate information; the candidate must consent before audio streaming starts.
+The text interview remains available as an alternative.
+
+### Hiring workflow
+
+1. Create a recruiter account at `/auth`, verify the email link, then sign in.
+2. Create a job with a complete description, external coding-assessment URL,
+   `coding_assessment,ai_interview` stages, and a match threshold.
+3. Candidates use `/auth` to create an applicant account, verify their email,
+   then apply from the published job page with a PDF CV. They can track progress
+   in **My applications**.
+4. On the job's **Applications** page, run **Screen all CVs**. Review each saved
+   AI score and evidence, then send the shortlist email to eligible candidates.
+5. Candidates complete the external coding test. Recruiters record its score and
+   notes on the candidate review page.
+6. For candidates who meet the threshold, send the AI interview invitation.
+   Candidates answer up to five resume- and project-based questions. Recruiters
+   review the saved score and evidence, then make the final selection.
+7. If the job includes `hr_round`, advance candidates to that stage to use the
+   recruiter-led HR interview assistant. It drafts questions and summarizes the
+   recruiter-entered answers/notes for human review.
+
+Email delivery requires a verified Brevo sender. If email delivery or AI
+configuration fails, the affected action reports the failure and can be retried.
 
 ## Coding assessment execution
 
-Candidate code is sent only from the Flask backend to OnlineCompiler.io; SwiftHyre
-does not execute candidate code in the Flask process. Set `ONLINECOMPILER_API_KEY`
-in the backend environment to enable execution. Without a key, submissions remain
-visible as `unavailable` and receive no score, so they can be retried after setup.
-The REST API key must remain server-side.
+The older in-platform coding challenge API is still available for existing
+challenges. The recruiter-facing hiring pipeline uses the external assessment
+link configured on the job and records the result entered by the recruiter.
+Candidate code sent through the older API is handled by OnlineCompiler.io, not
+executed in the Flask process. Its REST API key must remain server-side.
 
 Recruiters can sign in or register at `/auth`, then use the challenge editor at
 `/recruiter/jobs/<job-id>/coding-challenges`. Candidates can open
@@ -65,15 +138,14 @@ disclosure/consent and review the provider's current retention and privacy terms
 before production use. Provider access and the no-cost allowance have not been
 smoke-tested from this repository because no API key is configured.
 
-## Online assessment invitations
+## Assessment invitations
 
-Assessment invitations are sent through Resend. Configure `RESEND_API_KEY` and
-`RESEND_FROM_EMAIL` in the backend environment; the sender address must be
-verified with Resend. Keep the API key server-side and never expose it to the
-frontend. Set `FRONTEND_BASE_URL` to the public frontend origin in production;
-it defaults to `http://localhost:5173` for local development.
+Online quiz and coding assessment invitations use the app's configured email
+sender: local email test mode by default in `run.bat`, or Brevo when
+`EMAIL_TEST_MODE=false`. Configure `BREVO_API_KEY` and `BREVO_FROM_EMAIL` as
+described above. `FRONTEND_BASE_URL` is used to build candidate links and
+defaults to `http://localhost:5173` for local development.
 
-The recruiter dashboard reports success only after Resend accepts the email
-request. Provider acceptance does not guarantee inbox delivery. Automated tests
-use a controlled HTTP transport and do not send real email. Without Resend
-configuration, invitations fail explicitly and can be retried after setup.
+The recruiter dashboard reports success only after the configured sender
+accepts the email request. Provider acceptance does not guarantee inbox
+delivery. Automated tests use controlled transports and do not send real email.

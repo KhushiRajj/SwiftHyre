@@ -1,0 +1,36 @@
+.auth-page {
+  width: min(100%, 36rem);
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: #a6afbb;
+}
+
+.auth-password-field {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.auth-password-field .form-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.auth-password-toggle {
+  flex: 0 0 auto;
+}

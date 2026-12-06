@@ -25,11 +25,18 @@ QUESTION_BANK = [
 
 
 class AssessmentService:
-    def __init__(self) -> None:
+    def __init__(self, state_store=None) -> None:
+        self._state_store = state_store
         self._assessments_by_id: dict[str, Assessment] = {}
         self._assessments_by_token: dict[str, Assessment] = {}
         self._assessments_by_application: dict[str, list[Assessment]] = {}
         self._lock = RLock()
+        for item in (state_store.load('assessments') if state_store else None) or []:
+            item['questions'] = [AssessmentQuestion(**question) for question in item.get('questions', [])]
+            assessment = Assessment(**item)
+            self._assessments_by_id[assessment.id] = assessment
+            self._assessments_by_token[assessment.token] = assessment
+            self._assessments_by_application.setdefault(assessment.application_id, []).append(assessment)
 
     def create_assessment(self, application_id: str, job_id: str, stage: str) -> Assessment:
         with self._lock:
@@ -49,6 +56,7 @@ class AssessmentService:
                 )
                 for index, (prompt, choices, correct) in enumerate(pool[:10])
             ]
+            self.save()
             return assessment
 
     def create_invitation(self, application_id: str, job_id: str, stage: str) -> Assessment:
@@ -105,15 +113,38 @@ class AssessmentService:
         assessment.score = score
         assessment.used_token = True
         assessment.status = 'submitted'
+        self.save()
         return assessment
 
     def get_application_assessments(self, application_id: str) -> list[Assessment]:
         return self.get_for_application(application_id)
 
+    def delete_for_job(self, job_id: str) -> None:
+        with self._lock:
+            to_remove = [item for item in self._assessments_by_id.values() if item.job_id == job_id]
+            if not to_remove:
+                return
+            for item in to_remove:
+                self._assessments_by_id.pop(item.id, None)
+                self._assessments_by_token.pop(item.token, None)
+                self._assessments_by_application.pop(item.application_id, None)
+        self.save()
+
+    def save(self) -> None:
+        if self._state_store:
+            with self._lock:
+                self._state_store.save('assessments', [
+                    {
+                        **vars(assessment),
+                        'questions': [vars(question) for question in assessment.questions],
+                    }
+                    for assessment in self._assessments_by_id.values()
+                ])
+
 
 def get_assessment_service() -> AssessmentService:
     service = current_app.extensions.get('assessment_service')
     if service is None:
-        service = AssessmentService()
+        service = AssessmentService(current_app.extensions.get('state_store'))
         current_app.extensions['assessment_service'] = service
     return service

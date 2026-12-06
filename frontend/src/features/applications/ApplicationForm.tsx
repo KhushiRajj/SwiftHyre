@@ -1,8 +1,7 @@
 import { ChangeEvent, FormEvent, useState } from 'react';
+import { requestJson } from '../../api';
 
-export default function ApplicationForm() {
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+export default function ApplicationForm({ jobSlug, onSubmit }: { jobSlug?: string; onSubmit?: (data: FormData) => Promise<unknown> }) {
   const [cv, setCv] = useState<File | null>(null);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -17,8 +16,8 @@ export default function ApplicationForm() {
     setSubmitted(false);
     setError('');
 
-    if (!name.trim() || !email.trim() || !cv) {
-      setError('Please complete all fields.');
+    if (!cv) {
+      setError('Please upload your CV.');
       return;
     }
 
@@ -29,27 +28,29 @@ export default function ApplicationForm() {
     }
 
     setIsSubmitting(true);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    setIsSubmitting(false);
-    setSubmitted(true);
-    setName('');
-    setEmail('');
-    setCv(null);
+    try {
+      const formData = new FormData();
+      formData.append('cv', cv);
+      if (onSubmit) await onSubmit(formData);
+      else if (jobSlug) await requestJson(`/api/public/jobs/${encodeURIComponent(jobSlug)}/applications`, { method: 'POST', body: formData });
+      else throw new Error('This application form is not connected to a job.');
+      setSubmitted(true);
+      setCv(null);
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : 'Could not submit your application.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
     <form onSubmit={handleSubmit}>
-      <label htmlFor="full-name">Full name</label>
-      <input id="full-name" value={name} onChange={(event) => setName(event.target.value)} />
-
-      <label htmlFor="email-address">Email address</label>
-      <input id="email-address" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
-
-      <label htmlFor="cv-upload">CV upload</label>
+      <label htmlFor="cv-upload">Upload your CV (PDF, up to 10 MiB)</label>
       <input id="cv-upload" type="file" accept=".pdf,application/pdf" onChange={handleFileChange} />
 
       {error ? <p role="alert">{error}</p> : null}
       {submitted ? <p>Application submitted.</p> : null}
+      {submitted ? <a href="/applicants">Open your applicant portal</a> : null}
 
       <button type="submit" disabled={isSubmitting}>
         {isSubmitting ? 'Submitting...' : 'Submit application'}

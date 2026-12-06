@@ -9,7 +9,6 @@ export default function RecruiterDashboardPage({ jobId }: { jobId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [decisionNotice, setDecisionNotice] = useState('');
-  const [inviteNotice, setInviteNotice] = useState('');
 
   const loadDashboard = useCallback(async (): Promise<boolean> => {
     setLoading(true);
@@ -36,48 +35,53 @@ export default function RecruiterDashboardPage({ jobId }: { jobId: string }) {
     expectedStage: string,
   ) => {
     setDecisionNotice('');
-    await requestJson(`/api/recruiter/jobs/${jobId}/applications/${applicationId}/decisions`, {
+    const result = await requestJson<{
+      decision?: string;
+      rejection_email_status?: string | null;
+      rejection_email_error?: string | null;
+    }>(`/api/recruiter/jobs/${jobId}/applications/${applicationId}/decisions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision, expected_stage: expectedStage }),
+      body: JSON.stringify({
+        decision,
+        expected_stage: expectedStage,
+        idempotency_key: `${applicationId}-${expectedStage}-${decision}-${Date.now()}`,
+      }),
     });
 
     const refreshed = await loadDashboard();
+    window.dispatchEvent(new CustomEvent('swifthire:applications-updated'));
     if (!refreshed) {
       setDecisionNotice('Decision saved, but results could not be refreshed.');
+      return;
     }
-  };
 
-  const inviteApplication = async (
-    applicationId: string,
-    stage: 'online_assessment',
-  ) => {
-    setInviteNotice('');
-    await requestJson(`/api/recruiter/jobs/${jobId}/applications/${applicationId}/invite`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stage }),
-    });
-
-    const refreshed = await loadDashboard();
-    if (!refreshed) {
-      setInviteNotice('Invitation accepted by Resend, but results could not be refreshed.');
+    if (decision === 'reject') {
+      if (result.rejection_email_status === 'sent') {
+        setDecisionNotice('Candidate rejected and moved to the rejected list. Rejection email sent automatically.');
+      } else if (result.rejection_email_status === 'failed') {
+        setDecisionNotice(
+          `Candidate rejected and moved to the rejected list, but rejection email failed: ${result.rejection_email_error || 'email provider error'}.`,
+        );
+      } else {
+        setDecisionNotice('Candidate rejected and moved to the rejected list.');
+      }
+    } else {
+      setDecisionNotice('Candidate moved to the next round.');
     }
   };
 
   return (
-    <>
-      <p><a href="/recruiter/jobs">Back to jobs</a></p>
+    <div className="page-view results-view">
+      <a className="back-link" href="/recruiter/jobs">← Back to jobs</a>
       {decisionNotice ? <p role="status">{decisionNotice}</p> : null}
-      {inviteNotice ? <p role="status">{inviteNotice}</p> : null}
       <RecruiterDashboard
         dashboard={dashboard}
-        loading={loading}
+        loading={loading && !dashboard}
         error={error}
         onRetry={() => { void loadDashboard(); }}
         onDecision={submitDecision}
-        onInvite={inviteApplication}
       />
-    </>
+    </div>
   );
 }

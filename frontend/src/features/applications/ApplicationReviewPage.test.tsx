@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import ApplicationReviewPage from './ApplicationReviewPage';
 
 describe('ApplicationReviewPage', () => {
-  it('shows AI recommendation evidence for a submitted application', () => {
+  it('shows the keyword estimate evidence for a submitted application', () => {
     render(
       <ApplicationReviewPage
         application={{
@@ -20,8 +20,8 @@ describe('ApplicationReviewPage', () => {
       />,
     );
 
-    expect(screen.getByText(/ai recommendation/i)).toBeInTheDocument();
-    expect(screen.getByText('84')).toBeInTheDocument();
+    expect(screen.getByText(/ai cv screen/i)).toBeInTheDocument();
+    expect(screen.getByText('84%')).toBeInTheDocument();
     expect(screen.getByText(/product leadership/i)).toBeInTheDocument();
     expect(screen.getByText(/led roadmap planning/i)).toBeInTheDocument();
     expect(screen.getByText(/strong fit for the role/i)).toBeInTheDocument();

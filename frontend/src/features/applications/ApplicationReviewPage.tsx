@@ -2,7 +2,9 @@ type ScreeningResult = {
   score: number | null;
   criteria: Array<{ name: string; score: number; evidence: string; reason: string }>;
   summary: string;
-  status: 'ok' | 'screening_failed';
+  status: string;
+  method?: string;
+  eligible?: boolean;
 };
 
 type Application = {
@@ -11,6 +13,7 @@ type Application = {
   email: string;
   status: string;
   screening?: ScreeningResult;
+  screening_threshold?: number;
 };
 
 export default function ApplicationReviewPage({ application }: { application: Application }) {
@@ -18,22 +21,25 @@ export default function ApplicationReviewPage({ application }: { application: Ap
     score: null,
     criteria: [],
     summary: 'No screening result yet.',
-    status: 'screening_failed',
+    status: 'screening_failed' as const,
   };
+  const threshold = application.screening_threshold ?? 75;
 
   return (
     <section>
       <h2>Application review</h2>
       <p>{application.applicant_name}</p>
       <p>{application.email}</p>
-      <p>AI recommendation</p>
-      <strong>{screening.score ?? '—'}</strong>
+      <p>{screening.method === 'model' ? 'AI CV screen' : screening.method === 'keyword_fallback' ? 'Keyword fallback (AI provider unavailable)' : 'Screening not run'}</p>
+      <strong>{screening.score === null ? '—' : `${screening.score}%`}</strong>
+      <p>{screening.status !== 'ok' ? 'Run the AI screen before advancing. A recruiter can still review the full CV manually.' : screening.eligible ? `Meets the ${threshold}% match threshold. This candidate can advance to coding round 1.` : `Below the ${threshold}% match threshold. Reject this application or review the full CV manually.`}</p>
       {screening.criteria.length > 0 ? (
         <ul>
           {screening.criteria.map((criterion) => (
             <li key={criterion.name}>
               <h3>{criterion.name}</h3>
               <p>{criterion.evidence}</p>
+              <p>{criterion.reason}</p>
             </li>
           ))}
         </ul>

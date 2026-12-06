@@ -19,7 +19,8 @@ class SubmissionInProgress(ValueError):
 
 
 class CodingChallengeService:
-    def __init__(self, runner: RunnerProvider | None = None) -> None:
+    def __init__(self, runner: RunnerProvider | None = None, state_store=None) -> None:
+        self._state_store = state_store
         self._challenges_by_id: dict[str, CodingChallenge] = {}
         self._challenges_by_job: dict[str, list[CodingChallenge]] = {}
         self._submissions_by_challenge: dict[str, list[CodingSubmission]] = {}
@@ -27,6 +28,20 @@ class CodingChallengeService:
         self._submission_lock = Lock()
         self._runner = runner or CodeRunner()
         self._scorer = ChallengeScorer(self._runner)
+        if state_store:
+            saved = state_store.load('coding') or {}
+            for item in saved.get('challenges', []):
+                item['public_test_cases'] = [CodingTestCase(**case) for case in item.get('public_test_cases', [])]
+                item['private_test_cases'] = [CodingTestCase(**case) for case in item.get('private_test_cases', [])]
+                challenge = CodingChallenge(**item)
+                self._challenges_by_id[challenge.id] = challenge
+                self._challenges_by_job.setdefault(challenge.job_id, []).append(challenge)
+            for item in saved.get('submissions', []):
+                submission = CodingSubmission(**item)
+                if submission.status == 'processing':
+                    submission.status = 'unavailable'
+                self._submissions_by_challenge.setdefault(submission.challenge_id, []).append(submission)
+                self._submissions_by_candidate[f'{submission.challenge_id}:{submission.application_id}'] = submission
 
     def create_challenge(
         self,
@@ -67,6 +82,7 @@ class CodingChallengeService:
         )
         self._challenges_by_id[challenge.id] = challenge
         self._challenges_by_job.setdefault(job_id, []).append(challenge)
+        self._save()
         return challenge
 
     def list_for_job(self, job_id: str) -> list[CodingChallenge]:
@@ -147,6 +163,7 @@ class CodingChallengeService:
             with self._submission_lock:
                 submission.status = scoring['status']
                 submission.score_percentage = scoring['score_percentage']
+            self._save()
             completed = True
             return submission
         finally:
@@ -160,6 +177,37 @@ class CodingChallengeService:
                             self._submissions_by_challenge.pop(challenge_id)
                     elif previous is not None:
                         submission.language, submission.source, submission.status, submission.score_percentage = previous
+
+    def delete_for_job(self, job_id: str) -> None:
+        challenges = self._challenges_by_job.pop(job_id, [])
+        if not challenges:
+            return
+        with self._submission_lock:
+            for challenge in challenges:
+                self._challenges_by_id.pop(challenge.id, None)
+                self._submissions_by_challenge.pop(challenge.id, None)
+                prefix = f'{challenge.id}:'
+                for key in [k for k in self._submissions_by_candidate if k.startswith(prefix)]:
+                    self._submissions_by_candidate.pop(key, None)
+        self._save()
+
+    def _save(self) -> None:
+        if self._state_store:
+            self._state_store.save('coding', {
+                'challenges': [
+                    {
+                        **vars(challenge),
+                        'public_test_cases': [vars(case) for case in challenge.public_test_cases],
+                        'private_test_cases': [vars(case) for case in challenge.private_test_cases],
+                    }
+                    for challenge in self._challenges_by_id.values()
+                ],
+                'submissions': [
+                    vars(submission)
+                    for items in self._submissions_by_challenge.values()
+                    for submission in items
+                ],
+            })
 
     def _normalize_test_cases(self, test_cases: list[dict]) -> list[CodingTestCase]:
         normalized = []
@@ -192,6 +240,6 @@ class CodingChallengeService:
 def get_coding_service() -> CodingChallengeService:
     service = current_app.extensions.get('coding_service')
     if service is None:
-        service = CodingChallengeService()
+        service = CodingChallengeService(state_store=current_app.extensions.get('state_store'))
         current_app.extensions['coding_service'] = service
     return service

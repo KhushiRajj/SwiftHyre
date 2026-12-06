@@ -3,11 +3,16 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+backend/instance/
+backend/src/instance/
 
 # Node
 node_modules/
 dist/
 coverage/
+*.tsbuildinfo
+frontend/vite.config.js
+frontend/vite.config.d.ts
 
 # Environment
 .env
