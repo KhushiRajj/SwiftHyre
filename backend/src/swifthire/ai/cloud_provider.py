@@ -40,11 +40,12 @@ class CloudModelProvider(AIProvider):
             )
         elif task == 'hr_round_questions':
             prompt = (
-                'Prepare a recruiter-led HR interview kit for this candidate. Return JSON only: '
-                '{"questions":[{"question":string,"competency":string}]}. Produce 5 concise, open-ended questions '
-                'about role-relevant experience, collaboration, motivation, and practical work situations. '
-                'Ground questions in the role and resume. Do not ask about protected traits, family, health, age, or other non-job matters. '
-                'Questions are prompts for a human recruiter; do not score or decide hiring.\n\n'
+                'Prepare a conversational HR interview topic kit for this candidate. Return JSON only: '
+                '{"questions":[{"question":string,"competency":string}]}. Produce 5 concise, natural, open-ended questions '
+                'blending specific projects and experience from the candidate resume, role-relevant collaboration and ownership, '
+                'and casual HR questions (motivation, preferred team culture, and work style). '
+                'Do not ask about protected traits, family, health, age, or other non-job matters. '
+                'Questions are conversation anchors; do not score or decide hiring.\n\n'
                 f'JOB DESCRIPTION:\n{job_description[:20000]}\n\nRESUME:\n{resume_text[:20000]}'
             )
         elif task == 'hr_round_evaluation':
@@ -69,12 +70,18 @@ class CloudModelProvider(AIProvider):
                 f'INTERVIEW TRANSCRIPT:\n{json.dumps(history, ensure_ascii=False)[:30000]}'
             )
         else:
+            screening_criteria = kwargs.get('screening_criteria') or []
+            criteria_guidance = (
+                'Evaluate the resume against these recruiter-defined screening criteria, reporting evidence for each: '
+                + json.dumps(screening_criteria, ensure_ascii=False) + '.\n\n'
+                if screening_criteria else ''
+            )
             prompt = (
                 'Compare the resume with the job description. Return only a JSON object with this shape: '
                 '{"score": integer 0-100, "criteria": [{"name": string, "score": integer 0-100, '
                 '"evidence": string, "reason": string}], "summary": string}. '
                 'Use evidence from the resume. Do not infer protected traits. If evidence is insufficient, say so.\n\n'
-                f'JOB DESCRIPTION:\n{job_description[:30000]}\n\nRESUME:\n{resume_text[:30000]}'
+                f'{criteria_guidance}JOB DESCRIPTION:\n{job_description[:30000]}\n\nRESUME:\n{resume_text[:30000]}'
             )
         payload = json.dumps({
             'model': self.model,

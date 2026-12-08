@@ -1,7 +1,7 @@
 # SwiftHyre
 
 SwiftHyre is a hiring platform with recruiter and applicant accounts, verified
-email, resume screening, external coding assessments, and AI interviews. Local development
+email, resume screening, external coding assessments, and HR voice interviews. Local development
 stores service data and uploaded CVs in `backend/instance/swifthire.sqlite3` so
 they survive backend restarts. This local setup is intended for development,
 not production deployment.
@@ -65,45 +65,47 @@ Create the API key in Brevo, register and verify the sender address, then set
 `BREVO_FROM_EMAIL` to that address (for example,
 `SwiftHyre <hiring@yourdomain.com>`). Brevo requires a registered, verified
 sender; domain authentication is recommended for reliable delivery. Registration
-verification, shortlist, and interview emails all use this sender. Restart
+verification, shortlist, and HR interview emails all use this sender. Restart
 `run.bat` after changing `.env`.
 
-Resume screening and interview generation use Groq's OpenAI-compatible chat
+Resume screening and HR interview generation use Groq's OpenAI-compatible chat
 completions API. Set `GROQ_API_KEY` in the root `.env`; the default endpoint is
 `https://api.groq.com/openai/v1/chat/completions` and the default model is
 `openai/gpt-oss-120b`. Override `SWIFTHYRE_MODEL_ENDPOINT` or
 `SWIFTHYRE_MODEL_NAME` only when selecting another compatible endpoint or model.
 Model output is a review aid; recruiters should check its evidence and the
 original CV. Screening sends extracted CV text and the job description to Groq.
-The HR round assistant also uses this model endpoint to draft recruiter
-questions and summarize job-related evidence. See
+The HR round uses this model endpoint to draft role-related questions and
+summarize job-related evidence. See
 [AI model options](docs/AI_MODEL_OPTIONS.md) for provider and data-use notes.
 
-The optional live voice interview uses Gemini Live. Set `GEMINI_API_KEY` to
+The live HR voice interview uses Gemini Live. Set `GEMINI_API_KEY` to
 enable it. Use a paid provider tier with appropriate data-processing terms for
 candidate information; the candidate must consent before audio streaming starts.
-The text interview remains available as an alternative.
 
 ### Hiring workflow
 
 1. Create a recruiter account at `/auth`, verify the email link, then sign in.
 2. Create a job with a complete description, external coding-assessment URL,
-   `coding_assessment,ai_interview` stages, and a match threshold.
+   `coding_assessment,coding_assessment_2,hr_round` stages, and a pass threshold.
 3. Candidates use `/auth` to create an applicant account, verify their email,
    then apply from the published job page with a PDF CV. They can track progress
    in **My applications**.
 4. On the job's **Applications** page, run **Screen all CVs**. Review each saved
    AI score and evidence, then send the shortlist email to eligible candidates.
-5. Candidates complete the external coding test. Recruiters record its score and
-   notes on the candidate review page.
-6. For candidates who meet the threshold, send the AI interview invitation.
-   Candidates answer up to five resume- and project-based questions. Recruiters
-   review the saved score and evidence, then make the final selection.
-7. If the job includes `hr_round`, advance candidates to that stage to use the
-   recruiter-led HR interview assistant. It drafts questions and summarizes the
-   recruiter-entered answers/notes for human review.
+5. Candidates complete the coding rounds. When round 2 reaches the pass
+   threshold, SwiftHyre generates HR questions and emails a private seven-day
+   live voice interview link automatically. A below-threshold score triggers an
+   automatic rejection and rejection email.
+6. Candidates consent before Gemini Live processes audio. The configured
+   Groq-compatible model evaluates the submitted transcript against job-related
+   evidence for recruiter review. Raw audio is not stored.
+7. The recruiter reviews the HR evidence and makes the final selection or
+   rejection. The decision sends an acceptance or rejection email through
+   the configured sender. If delivery fails, the recruiter can retry from the
+   candidate review page.
 
-Email delivery requires a verified Brevo sender. If email delivery or AI
+Email delivery requires a verified configured sender. If email delivery or AI
 configuration fails, the affected action reports the failure and can be retried.
 
 ## Coding assessment execution

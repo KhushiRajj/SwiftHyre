@@ -70,7 +70,6 @@ class SmtpEmailSender(EmailSender):
                             maintype='image',
                             subtype='png',
                             cid=f'<{cid}>',
-                            filename=f'{cid}.png',
                             disposition='inline',
                         )
 

@@ -38,6 +38,8 @@ def _decision_payload(record, application) -> dict:
         'rejected_stage': application.rejected_stage,
         'rejection_email_status': application.rejection_email_status,
         'rejection_email_error': application.rejection_email_error,
+        'acceptance_email_status': application.acceptance_email_status,
+        'acceptance_email_error': application.acceptance_email_error,
     }
 
 

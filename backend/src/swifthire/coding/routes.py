@@ -320,8 +320,13 @@ def playlogix_webhook():
     threshold = job.recommendation_threshold if job is not None else 75
     application.status = 'coding_completed' if parsed['score'] >= threshold else 'coding_not_passed'
     app_service.save()
+    outcome = None
+    if matched_stage == 'coding_assessment_2' and job is not None:
+        from ..hr_rounds.service import process_coding_round_2_result
+        outcome = process_coding_round_2_result(application, job)
 
     return jsonify({
         'status': application.status,
         'external_coding_result': external_coding_result,
+        'outcome': outcome,
     }), 200

@@ -38,6 +38,9 @@ class Application:
     rejection_email_status: str | None = None
     rejection_email_sent_at: str | None = None
     rejection_email_error: str | None = None
+    acceptance_email_status: str | None = None
+    acceptance_email_sent_at: str | None = None
+    acceptance_email_error: str | None = None
     external_coding_result: dict | None = None
     resume_extracted_text: str | None = None
     resume_extraction_error: str | None = None

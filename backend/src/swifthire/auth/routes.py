@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from hashlib import sha256
+from time import monotonic
 from urllib.parse import quote
 
 from flask import Blueprint, current_app, jsonify, request, session
 
 from .service import get_recruiter_service
+from ..notifications.branding import send_branded_email
 
 
 auth_bp = Blueprint('auth', __name__, url_prefix='/api/auth')
+PASSWORD_RESET_EMAIL_COOLDOWN_SECONDS = 5 * 60
 
 
 @auth_bp.post('/register')
@@ -45,11 +49,16 @@ def register():
     token = recruiter.verification_token
     session.clear()
     verify_url = f"{current_app.config['FRONTEND_BASE_URL'].rstrip('/')}/auth/verify?token={quote(token or '', safe='')}"
-    email_result = current_app.extensions['email_sender'].send(
-        recruiter.email,
-        'Verify your SwiftHyre email',
-        f"Hi {recruiter.name},\n\nVerify your email to access your SwiftHyre {role} account:\n{verify_url}",
+    email_result = send_branded_email(
+        current_app.extensions['email_sender'], recruiter.email,
+        'Verify your SwiftHyre email address',
         f'email-verification:{recruiter.id}:{recruiter.verification_expires_at}',
+        recipient_name=recruiter.name, heading='Confirm your email address',
+        paragraphs=[
+            f'Thank you for creating a SwiftHyre {role} account. Confirm your email address to complete setup and access your account.',
+            'If you did not create this account, you can ignore this message.',
+        ],
+        category='Account verification', action_label='Verify email address', action_url=verify_url,
     )
     response = jsonify({
         'user': recruiter.to_public_dict(),
@@ -120,11 +129,14 @@ def resend_verification():
         return jsonify({'status': 'ok'})
     token = get_recruiter_service().issue_verification_token(user)
     verify_url = f"{current_app.config['FRONTEND_BASE_URL'].rstrip('/')}/auth/verify?token={quote(token, safe='')}"
-    result = current_app.extensions['email_sender'].send(
-        user.email,
-        'Verify your SwiftHyre email',
-        f"Verify your email to access SwiftHyre:\n{verify_url}",
+    result = send_branded_email(
+        current_app.extensions['email_sender'], user.email,
+        'Verify your SwiftHyre email address',
         f'email-verification:{user.id}:{user.verification_expires_at}',
+        recipient_name=user.name, heading='Confirm your email address',
+        paragraphs=['Use the secure button below to verify your email address and continue to your SwiftHyre account.',
+                    'If you did not request this email, you can safely ignore it.'],
+        category='Account verification', action_label='Verify email address', action_url=verify_url,
     )
     return jsonify({'status': result.status, 'error': result.error, 'email_test_mode': bool(current_app.config.get('EMAIL_TEST_MODE'))})
 
@@ -135,20 +147,46 @@ def request_password_reset():
     email = data.get('email', '')
     if not isinstance(email, str) or not email.strip():
         return jsonify({'error': 'email is required'}), 400
+    cooldowns = current_app.extensions['password_reset_email_cooldowns']
+    cooldown_lock = current_app.extensions['password_reset_email_cooldown_lock']
+    cooldown_key = sha256(email.strip().lower().encode('utf-8')).hexdigest()
+    now = monotonic()
+    with cooldown_lock:
+        last_requested = cooldowns.get(cooldown_key)
+        if last_requested is not None and now - last_requested < PASSWORD_RESET_EMAIL_COOLDOWN_SECONDS:
+            # Keep the response indistinguishable for existing and unknown accounts.
+            return jsonify({'status': 'ok', 'email_test_mode': bool(current_app.config.get('EMAIL_TEST_MODE'))})
+        cooldowns[cooldown_key] = now
+        if len(cooldowns) > 10_000:
+            for key, requested_at in list(cooldowns.items()):
+                if now - requested_at >= PASSWORD_RESET_EMAIL_COOLDOWN_SECONDS:
+                    cooldowns.pop(key, None)
+            if len(cooldowns) > 10_000:
+                oldest_key = min(cooldowns, key=cooldowns.get)
+                cooldowns.pop(oldest_key, None)
     service = get_recruiter_service()
     user = service.get_by_email(email)
     # Keep the response generic to avoid disclosing which emails have accounts.
     if user is not None:
         token = service.issue_password_reset_token(user)
         reset_url = f"{current_app.config['FRONTEND_BASE_URL'].rstrip('/')}/auth/reset-password?token={quote(token, safe='')}&role={quote(user.role, safe='')}"
-        result = current_app.extensions['email_sender'].send(
-            user.email,
+        result = send_branded_email(
+            current_app.extensions['email_sender'], user.email,
             'Reset your SwiftHyre password',
-            f"Hi {user.name},\n\nUse this link to reset your SwiftHyre password. It expires in one hour:\n{reset_url}\n\nIf you did not request this, you can ignore this email.",
             f'password-reset:{user.id}:{user.password_reset_expires_at}',
+            recipient_name=user.name, heading='Reset your password',
+            paragraphs=[
+                'We received a request to reset the password for your SwiftHyre account. Use the secure link below to choose a new password.',
+                'For your security, this link expires in one hour. If you did not request a password reset, no action is needed and your password will remain unchanged.',
+            ],
+            category='Account security', action_label='Reset password', action_url=reset_url,
+            details=[('Link validity', '1 hour')],
         )
         if result.status != 'sent':
             current_app.logger.warning('Password reset email failed for account=%s: %s', user.id, result.error)
+            with cooldown_lock:
+                if cooldowns.get(cooldown_key) == now:
+                    cooldowns.pop(cooldown_key, None)
     return jsonify({'status': 'ok', 'email_test_mode': bool(current_app.config.get('EMAIL_TEST_MODE'))})
 
 

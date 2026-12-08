@@ -11,11 +11,11 @@ This is the current feature-status reference, based on the implementation in `ba
 | Jobs | Recruiter job creation/editing, publication, public job pages, configurable stages and thresholds | PostgreSQL in `compose.yaml` is not connected. |
 | Applications | Public applications with PDF CV uploads and recruiter-only CV review/download | Upload bytes are stored in private local files; database records contain opaque object keys and metadata. |
 | CV screening | PDF text extraction and Groq-backed resume matching with recruiter-visible evidence and retryable failure states | Recruiter action enqueues durable SQLite work; run.bat starts a separate worker. AI output is advisory. |
-| Workflow | Recruiter-controlled advance/reject decisions, candidate stage tracking, and reporting dashboard | A model score does not itself make a hiring decision. |
+| Workflow | Candidate stage tracking and reporting; coding round 2 threshold automatically advances passing candidates to HR or rejects and emails failing candidates | Recruiters make the final selection decision after HR review. |
 | Coding | External coding-assessment links with recruiter-recorded results, per-candidate/per-round assessment briefs (level, DSA topics, difficulty, resume points, technologies), plus the legacy in-platform challenge and OnlineCompiler.io execution flow | External-link workflow is the main pipeline. Provider create/result API integration awaits the product owner’s endpoint docs. |
 | Online quiz | Assessment invitations through the app's configured sender, one-time candidate quiz submission, and recruiter-visible status/results | Local test mode captures mail; Brevo is used when email test mode is disabled. Provider acceptance is not inbox delivery. |
-| AI interview | Email invitation, candidate-facing text Q&A, optional consent-based Gemini Live voice path, transcript evaluation, and recruiter-visible result | Text remains available. Live voice requires `GEMINI_API_KEY`; no provider call has been smoke-tested. |
-| HR round | Recruiter-led model-generated question kit, recruiter-entered candidate answers/notes, and model-generated evidence summary | Model output is advisory; recruiter makes the decision. |
+| HR round | A passing coding round 2 score automatically advances the candidate, generates role-related questions, and emails a seven-day link for a consent-based Gemini Live interview; a failing score automatically rejects the candidate and sends the rejection email | The configured Groq-compatible model scores transcript evidence for recruiter review. Transcript is stored; raw audio is not. The recruiter makes the final selection decision. |
+| Final outcome emails | A coding round 2 failure sends a rejection email automatically; the recruiter's final selection or rejection after HR review sends the corresponding outcome email; failed messages can be retried from candidate review | Model recommendations do not decide final hiring. Uses the configured local test inbox, Brevo, or SMTP sender. |
 | Frontend | Recruiter and candidate portals, responsive light/dark theme, Segoe UI typography, reduced-motion-aware GSAP transitions, auth modal, and candidate/recruiter landing paths | Gmail SMTP can be selected with `SMTP_HOST=smtp.gmail.com`; set `EMAIL_TEST_MODE=false` and use a Google App Password. See README for setup. |
 
 ## Persistence and operational limits
@@ -29,7 +29,7 @@ Provider-backed features need credentials and verified sender setup. The local l
 ### Planned product features
 
 1. **Coding assessment provider API integration.** The current flow uses a job-level external URL and recruiter-entered score. A recruiter-configurable assessment creation/result API adapter is waiting on the provider endpoint documentation from the product owner.
-2. **Validate and harden live voice.** The consent-based Gemini Live path is wired, but it needs browser/provider testing, reconnect and interruption handling, session lifecycle review, and production privacy validation.
+2. **Validate and harden live voice.** The HR voice path uses consent-based Gemini Live and still needs browser/provider testing, reconnect and interruption handling, session lifecycle review, and production privacy validation.
 3. **Share auth rate limits across workers.** Current limits protect each backend process independently; use Redis or another shared atomic store when deploying multiple workers/instances.
 
 ### Engineering work before production use
@@ -41,4 +41,4 @@ Provider-backed features need credentials and verified sender setup. The local l
 
 ## Status verification
 
-Last checked 2026-12-06: frontend production build passed; backend auth tests passed (5); focused auth UI tests passed (2). The full frontend suite reported 42 failures and 24 passes across 12 files, including CV-upload label and recruiter-dashboard action assertions; it needs suite-wide repair. Gmail delivery and production browser/provider paths have not been smoke-tested.
+Last checked 2026-12-06: frontend production build passed; backend auth tests passed (5); focused auth UI tests passed (2). The full frontend suite reported 42 failures and 24 passes across 12 files, including CV-upload label and recruiter-dashboard action assertions; it needs suite-wide repair. HR voice and acceptance-email changes added 2026-12-07 have not been run through tests or provider/browser smoke checks. Gmail delivery and production browser/provider paths have not been smoke-tested.

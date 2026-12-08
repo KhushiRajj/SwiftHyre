@@ -8,9 +8,9 @@ from flask import current_app
 
 from ..applications.service import get_application_service
 from ..jobs.service import get_job_service
-from ..jobs.models import CV_SCREENING_THRESHOLD
 from .models import ApplicationDecision
 from ..notifications.base import SendResult
+from ..notifications.branding import send_branded_email
 
 LOGGER = logging.getLogger(__name__)
 
@@ -23,20 +23,23 @@ def send_rejection_email(application, job, retry: bool = False) -> SendResult:
     else:
         company = job.company_name.strip() if getattr(job, 'company_name', '') else 'SwiftHyre'
         subject = f'Update on your application for {job.title}'
-        body = (
-            f'Hi {application.applicant_name},\n\n'
-            f'Thank you for taking the time to apply for {job.title} at {company}.\n\n'
-            f'After careful review, we will not be moving forward with your application at this stage. '
-            f'We appreciate your interest in {company} and wish you every success in your job search.\n\n'
-            f'Best regards,\nSwiftHyre Recruiting Team'
-        )
+        paragraphs = [
+            f'Thank you for taking the time to apply for {job.title} at {company} and for your interest in joining the team.',
+            'After careful consideration, we have decided not to move forward with your application at this stage. We recognize the time and effort involved in the process and sincerely appreciate your interest.',
+            'We wish you success in your job search and future opportunities.',
+        ]
         key = (
             f'rejection:{application.id}:{datetime.now(timezone.utc).isoformat()}'
             if retry
             else f'rejection:{application.id}'
         )
         try:
-            result = email_sender.send(application.email, subject, body, key)
+            result = send_branded_email(
+                email_sender, application.email, subject, key,
+                recipient_name=application.applicant_name,
+                heading='An update on your application', paragraphs=paragraphs,
+                company_name=company, category='Application update',
+            )
         except Exception as exc:
             LOGGER.warning('Rejection email send failed for application=%s: %s', application.id, type(exc).__name__)
             result = SendResult(status='failed', error='Rejection email could not be sent.')
@@ -46,6 +49,38 @@ def send_rejection_email(application, job, retry: bool = False) -> SendResult:
     if result.status == 'sent':
         application.rejection_email_sent_at = datetime.now(timezone.utc).isoformat()
         application.rejection_email_error = None
+    return result
+
+
+def send_acceptance_email(application, job, retry: bool = False) -> SendResult:
+    """Send the recruiter's accepted outcome and track delivery for retry."""
+    email_sender = current_app.extensions.get('email_sender') if current_app else None
+    if email_sender is None:
+        result = SendResult(status='failed', error='email sender is not configured')
+    else:
+        company = job.company_name.strip() if getattr(job, 'company_name', '') else 'SwiftHyre'
+        subject = f'Offer update for {job.title} at {company}'
+        paragraphs = [
+            f'We are pleased to inform you that you have been selected for the {job.title} position at {company}.',
+            'A member of the hiring team will contact you shortly to discuss the next steps and any details needed to move forward.',
+            'Congratulations, and thank you for your interest in joining the team.',
+        ]
+        key = f'acceptance:{application.id}:{datetime.now(timezone.utc).isoformat()}' if retry else f'acceptance:{application.id}'
+        try:
+            result = send_branded_email(
+                email_sender, application.email, subject, key,
+                recipient_name=application.applicant_name,
+                heading='Congratulations on your selection', paragraphs=paragraphs,
+                company_name=company, category='Selection update',
+            )
+        except Exception as exc:
+            LOGGER.warning('Acceptance email send failed for application=%s: %s', application.id, type(exc).__name__)
+            result = SendResult(status='failed', error='Acceptance email could not be sent.')
+    application.acceptance_email_status = result.status
+    application.acceptance_email_error = result.error
+    if result.status == 'sent':
+        application.acceptance_email_sent_at = datetime.now(timezone.utc).isoformat()
+        application.acceptance_email_error = None
     return result
 
 VALID_DECISIONS = {'advance', 'reject'}
@@ -121,46 +156,6 @@ class WorkflowService:
         if current_stage != expected_stage:
             raise TransitionConflict('expected stage does not match current stage')
 
-        if normalized == 'advance' and current_stage == 'online_assessment':
-            screening = application.screening_result or {}
-            score = screening.get('score')
-            if not screening.get('eligible') or not isinstance(score, int) or isinstance(score, bool) or score < CV_SCREENING_THRESHOLD:
-                raise TransitionConflict(f'candidate must score at least {CV_SCREENING_THRESHOLD}% in CV screening before coding round 1')
-
-        if normalized == 'advance' and current_stage == 'coding_assessment':
-            coding = (application.external_coding_results or {}).get('coding_assessment') or application.external_coding_result or {}
-            screening = application.screening_result or {}
-            if not screening.get('eligible') or application.shortlist_email_status != 'sent':
-                raise TransitionConflict('candidate must pass CV screening and receive the coding round 1 invitation before coding review')
-            # Skip coding score validation if this is a recommendation (recommendation_score < threshold)
-            is_recommendation = recommendation_score is not None and recommendation_score < int(job.recommendation_threshold)
-            if not is_recommendation:
-                external_pass = isinstance(coding.get('score'), int) and not isinstance(coding.get('score'), bool) and coding['score'] >= job.recommendation_threshold
-                internal_pass = False
-                if not external_pass:
-                    from ..coding.service import get_coding_service
-                    coding_service = get_coding_service()
-                    challenges = coding_service.list_for_job(job_id)
-                    submissions = [coding_service.get_submission_for_application(challenge.id, application_id) for challenge in challenges]
-                    scores = [item.score_percentage for item in submissions if item and item.status in {'completed', 'partial'} and item.score_percentage is not None]
-                    internal_pass = bool(challenges) and len(scores) == len(challenges) and round(sum(scores) / len(challenges)) >= job.recommendation_threshold
-                if not external_pass and not internal_pass:
-                    raise TransitionConflict('external coding score does not meet the job threshold')
-        if normalized == 'advance' and current_stage == 'coding_assessment_2':
-            coding = (application.external_coding_results or {}).get('coding_assessment_2') or {}
-            external_pass = isinstance(coding.get('score'), int) and not isinstance(coding.get('score'), bool) and coding['score'] >= job.recommendation_threshold
-            if not external_pass:
-                raise TransitionConflict('external coding round 2 score does not meet the job threshold')
-        if normalized == 'advance' and current_stage == 'ai_interview':
-            from ..interviews.service import get_interview_service
-            completed = [item for item in get_interview_service().list_for_application(application_id) if item.status == 'completed']
-            if not completed or not isinstance((completed[-1].result or {}).get('score'), int) or completed[-1].result['score'] < job.recommendation_threshold:
-                raise TransitionConflict('AI interview score does not meet the job threshold')
-
-        if normalized == 'advance' and current_stage == 'hr_round':
-            if (application.hr_round or {}).get('status') != 'completed':
-                raise TransitionConflict('complete the recruiter-led HR round before advancing')
-
         threshold = int(job.recommendation_threshold)
         status = 'decision'
         if recommendation_score is not None and recommendation_score < threshold:
@@ -192,6 +187,7 @@ class WorkflowService:
                 application.current_stage = job.stage_order[current_stage_index + 1]
             else:
                 application.status = 'accepted'
+                send_acceptance_email(application, job)
 
         application_service = get_application_service()
         if self._state_store is not None:

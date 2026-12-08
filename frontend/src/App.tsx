@@ -1,23 +1,25 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import './styles/base.css';
 import './styles/app.css';
-import CandidateCodingPage from './features/coding/CandidateCodingPage';
-import CodingAssessmentConfigPanel, { type PlaylogixAssessment } from './features/coding/CodingAssessmentConfigPanel';
-import AssessmentRoutePage from './features/assessments/AssessmentRoutePage';
-import ChallengeEditor from './features/coding/ChallengeEditor';
-import AuthPage from './features/auth/AuthPage';
+const CandidateCodingPage = lazy(() => import('./features/coding/CandidateCodingPage'));
+const CodingAssessmentConfigPanel = lazy(() => import('./features/coding/CodingAssessmentConfigPanel'));
+const AssessmentRoutePage = lazy(() => import('./features/assessments/AssessmentRoutePage'));
+const ChallengeEditor = lazy(() => import('./features/coding/ChallengeEditor'));
+const AuthPage = lazy(() => import('./features/auth/AuthPage'));
 import { requestJson } from './api';
-import JobListPage, { type JobSummary } from './features/jobs/JobListPage';
-import RecruiterDashboardPage from './features/reporting/RecruiterDashboardPage';
-import JobEditor, { type EditableJob } from './features/jobs/JobEditor';
-import PublicJobPage from './features/jobs/PublicJobPage';
-import ApplicationForm from './features/applications/ApplicationForm';
-import ApplicationReviewPage from './features/applications/ApplicationReviewPage';
-import ApplicantPortal from './features/applicants/ApplicantPortal';
-import CandidateInterviewPage from './features/interviews/CandidateInterviewPage';
-import CandidateVoiceInterviewPage from './features/interviews/CandidateVoiceInterviewPage';
-import HRRoundPanel from './features/interviews/HRRoundPanel';
-import DevEmailOutboxPage from './features/notifications/DevEmailOutboxPage';
+const JobListPage = lazy(() => import('./features/jobs/JobListPage'));
+const RecruiterDashboardPage = lazy(() => import('./features/reporting/RecruiterDashboardPage'));
+const JobEditor = lazy(() => import('./features/jobs/JobEditor'));
+const PublicJobPage = lazy(() => import('./features/jobs/PublicJobPage'));
+const ApplicationForm = lazy(() => import('./features/applications/ApplicationForm'));
+const ApplicationReviewPage = lazy(() => import('./features/applications/ApplicationReviewPage'));
+const ApplicantPortal = lazy(() => import('./features/applicants/ApplicantPortal'));
+const CandidateVoiceInterviewPage = lazy(() => import('./features/interviews/CandidateVoiceInterviewPage'));
+const HRRoundPanel = lazy(() => import('./features/interviews/HRRoundPanel'));
+const DevEmailOutboxPage = lazy(() => import('./features/notifications/DevEmailOutboxPage'));
+import type { PlaylogixAssessment } from './features/coding/CodingAssessmentConfigPanel';
+import type { JobSummary } from './features/jobs/JobListPage';
+import type { EditableJob } from './features/jobs/JobEditor';
 import { CandidateShell, RecruiterShell, ThemeToggle } from './layouts/AppShells';
 import BrandMark from './components/BrandMark';
 
@@ -37,7 +39,7 @@ type SubmissionResponse = {
 
 type JobDetails = { id: string; title: string; description: string; status: 'draft' | 'published' | 'closed'; public_slug: string; company_name?: string; company_website?: string; company_linkedin?: string; openings_count?: number; application_deadline?: string };
 type AuthUser = { id: string; name: string; company_name?: string; email: string; role: 'recruiter' | 'applicant'; email_verified: boolean };
-type ApplicationDetails = { id: string; applicant_name: string; email: string; status: string; current_stage: string; rejected_stage?: string | null; rejection_email_status?: string | null; rejection_email_error?: string | null; screening?: { score: number | null; eligible?: boolean; criteria: Array<{ name: string; score: number; evidence: string; reason: string }>; summary: string; status: string }; resume_extraction_status?: 'ready' | 'failed' | 'pending'; resume_extraction_error?: string | null; resume_extracted_text?: string | null; shortlist_email_status?: string | null; eligibility_email_status?: string | null; external_coding_result?: { score: number; summary?: string } | null; external_coding_results?: Record<string, { score: number; summary?: string } | null> | null; playlogix_assessment?: PlaylogixAssessment | null; hr_round?: { status?: string; result?: { score?: number } | null } | null; recommendation_threshold?: number; screening_threshold?: number; ai_interview_status?: string | null; ai_interview_result?: { score: number; summary: string; recommendation: string; criteria: Array<{ name: string; score: number; evidence: string }> } | null };
+type ApplicationDetails = { id: string; applicant_name: string; email: string; status: string; current_stage: string; rejected_stage?: string | null; rejection_email_status?: string | null; rejection_email_error?: string | null; acceptance_email_status?: string | null; acceptance_email_error?: string | null; screening?: { score: number | null; eligible?: boolean; criteria: Array<{ name: string; score: number; evidence: string; reason: string }>; summary: string; status: string }; resume_extraction_status?: 'ready' | 'failed' | 'pending'; resume_extraction_error?: string | null; resume_extracted_text?: string | null; shortlist_email_status?: string | null; eligibility_email_status?: string | null; external_coding_result?: { score: number; summary?: string } | null; external_coding_results?: Record<string, { score: number; summary?: string } | null> | null; playlogix_assessment?: PlaylogixAssessment | null; hr_round?: { status?: string; result?: { score?: number } | null } | null; recommendation_threshold?: number; screening_threshold?: number };
 
 function RecruiterChallengeRoute({ jobId }: { jobId: string }) {
   const [saved, setSaved] = useState(false);
@@ -99,11 +101,11 @@ function RecruiterAuthRoute({ onAuthenticated }: { onAuthenticated?: () => void 
         <div className="auth-pitch-copy">
           <p className="landing-eyebrow">Recruiter workspace</p>
           <h2>Make every hiring decision with more clarity.</h2>
-          <p>Create roles, run AI CV screening, manage PlayLogix coding rounds, and review AI interviews in one dedicated workspace.</p>
+          <p>Create roles, run AI CV screening, manage PlayLogix coding rounds, and review HR interviews in one dedicated workspace.</p>
           <div className="auth-pitch-points">
             <span>Dedicated recruiter-only session and dashboard</span>
             <span>Automated PlayLogix coding assessment links &amp; sync</span>
-            <span>Structured AI interviews and HR round summaries</span>
+            <span>Automatic HR invitations and recruiter reviewed round summaries</span>
           </div>
         </div>
         <p className="auth-footnote">Need the candidate view instead? <a href="/applicants/login">Open Candidate Portal</a></p>
@@ -173,11 +175,11 @@ function CandidateAuthRoute() {
         <div className="auth-pitch-copy">
           <p className="landing-eyebrow">Candidate portal</p>
           <h2>One calm space for every application.</h2>
-          <p>Upload your CV once, apply to open roles, and track your CV screening, coding assessments, and interviews.</p>
+          <p>Upload your CV once, apply to open roles, and track your CV screening, coding assessments, and HR interviews.</p>
           <div className="auth-pitch-points">
             <span>Reusable PDF CV library</span>
             <span>Real-time application stage tracking</span>
-            <span>Direct links to assessments and interviews</span>
+            <span>Direct links to assessments and HR interviews</span>
           </div>
         </div>
         <p className="auth-footnote">Hiring for your team? <a href="/recruiter/login">Open Recruiter Portal</a></p>
@@ -273,14 +275,13 @@ function RecruiterPortalGuard({ active, children }: { active: 'overview' | 'jobs
   return <RecruiterShell active={active} profileName={companyDisplayName} profileSubtitle={companySubtitle}>{children}</RecruiterShell>;
 }
 
-type RecruiterProjectTab = 'dashboard' | 'screening' | 'coding' | 'coding-2' | 'ai-interview' | 'hr-round' | 'rejected';
+type RecruiterProjectTab = 'dashboard' | 'screening' | 'coding' | 'coding-2' | 'hr-round' | 'rejected';
 
 const recruiterProjectTabs: Array<{ id: RecruiterProjectTab; label: string; stage?: string }> = [
   { id: 'dashboard', label: 'Overview' },
   { id: 'screening', label: 'CV screening', stage: 'online_assessment' },
   { id: 'coding', label: 'Coding round 1', stage: 'coding_assessment' },
   { id: 'coding-2', label: 'Coding round 2', stage: 'coding_assessment_2' },
-  { id: 'ai-interview', label: 'AI interview', stage: 'ai_interview' },
   { id: 'hr-round', label: 'HR round', stage: 'hr_round' },
   { id: 'rejected', label: 'Rejected' },
 ];
@@ -406,7 +407,7 @@ function RecruiterJobsRoute() {
           title: 'Product Designer (SwiftHyre sample)',
           description: 'We are looking for a product designer to lead user research, product strategy, interaction design, prototyping, and cross-functional collaboration. Experience with Figma, usability testing, design systems, and accessible product interfaces is helpful.',
           status: 'published',
-          stage_order: ['coding_assessment', 'ai_interview'],
+          stage_order: ['coding_assessment', 'coding_assessment_2', 'hr_round'],
           coding_assessment_url: 'https://example.com/external-coding-assessment',
           recommendation_threshold: 60,
         }),
@@ -497,7 +498,7 @@ function RecruiterOverviewRoute() {
           <div className="panel-heading"><div><h2>Your job projects</h2><p>Open a role to manage its hiring process</p></div><a href="/recruiter/jobs">All jobs</a></div>
           {loading ? <p className="overview-message">Loading your roles...</p> : jobs.length ? <ul className="job-list">{jobs.slice(0, 5).map((job) => <li className="job-card" key={job.id}><div className="job-card-main"><div className="job-title-line"><h3>{job.title}</h3><span className={`status-pill status-${job.status}`}>{job.status}</span></div><p>Dedicated dashboard and hiring phases</p></div><div className="job-card-actions"><a className="button button-secondary button-small" href={`/recruiter/jobs/${job.id}/dashboard`}>Open project</a>{confirmRemoveId === job.id ? <><button type="button" className="button button-danger button-small" disabled={removingId === job.id} onClick={() => { void removeProject(job.id); }}>{removingId === job.id ? 'Removing...' : 'Confirm remove'}</button><button type="button" className="button button-secondary button-small" disabled={removingId === job.id} onClick={() => setConfirmRemoveId('')}>Cancel</button></> : <button type="button" className="job-delete-action" onClick={() => setConfirmRemoveId(job.id)}>Remove project</button>}</div></li>)}</ul> : <div className="overview-message"><h3>Create your first job project</h3><p>Set up a role, publish its application page, and manage every candidate from its project dashboard.</p><a className="button button-primary button-small" href="/recruiter/jobs/new">Create a role</a></div>}
         </div>
-        <aside className="recruiter-quickstart"><p className="section-eyebrow">Getting started</p><h2>One workspace for each role.</h2><p>Each project brings together CV screening, PlayLogix coding rounds, AI interviews, and recruiter decisions.</p><a href="/recruiter/jobs/new">Create a job</a><a href="/recruiter/jobs">Manage all jobs</a></aside>
+        <aside className="recruiter-quickstart"><p className="section-eyebrow">Getting started</p><h2>One workspace for each role.</h2><p>Each project brings together CV screening, PlayLogix coding rounds, HR interviews, and recruiter decisions.</p><a href="/recruiter/jobs/new">Create a job</a><a href="/recruiter/jobs">Manage all jobs</a></aside>
       </section>
     </div>
   );
@@ -617,6 +618,7 @@ function ApplicationDetailRoute({ jobId, applicationId }: { jobId: string; appli
   const [emailBusy, setEmailBusy] = useState(false);
   const [decisionBusy, setDecisionBusy] = useState<'advance' | 'reject' | null>(null);
   const [rejectEmailBusy, setRejectEmailBusy] = useState(false);
+  const [acceptEmailBusy, setAcceptEmailBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -635,8 +637,11 @@ function ApplicationDetailRoute({ jobId, applicationId }: { jobId: string; appli
     try {
       const result = await requestJson<{
         decision: string;
+        application_status?: string;
         rejection_email_status?: string | null;
         rejection_email_error?: string | null;
+        acceptance_email_status?: string | null;
+        acceptance_email_error?: string | null;
       }>(`/api/recruiter/jobs/${jobId}/applications/${applicationId}/decisions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -649,7 +654,12 @@ function ApplicationDetailRoute({ jobId, applicationId }: { jobId: string; appli
       await load();
       window.dispatchEvent(new CustomEvent('swifthire:applications-updated'));
       if (decision === 'advance') {
-        setMessage('Candidate moved to the next round.');
+        if (result.application_status === 'accepted' && result.acceptance_email_status === 'sent') setMessage('Candidate selected. Acceptance email sent automatically.');
+        else if (result.application_status === 'accepted' && result.acceptance_email_status === 'failed') {
+          setMessage('Candidate selected.');
+          setError(`Acceptance email failed: ${result.acceptance_email_error || 'email provider error'}. You can retry below.`);
+        } else if (result.application_status === 'accepted') setMessage('Candidate selected.');
+        else setMessage('Candidate moved to the next round.');
       } else if (result.rejection_email_status === 'sent') {
         setMessage('Candidate rejected. Rejection email sent automatically.');
       } else if (result.rejection_email_status === 'failed') {
@@ -682,6 +692,18 @@ function ApplicationDetailRoute({ jobId, applicationId }: { jobId: string; appli
     }
   };
 
+  const retryAcceptanceEmail = async () => {
+    setAcceptEmailBusy(true); setError(''); setMessage('');
+    try {
+      const result = await requestJson<{ status: string; error?: string | null }>(`/api/recruiter/jobs/${jobId}/applications/${applicationId}/acceptance-email`, { method: 'POST' });
+      if (result.status !== 'sent') throw new Error(result.error || 'Acceptance email could not be sent.');
+      setMessage('Acceptance email sent to candidate.');
+      await load();
+      window.dispatchEvent(new CustomEvent('swifthire:applications-updated'));
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not send acceptance email.'); }
+    finally { setAcceptEmailBusy(false); }
+  };
+
   const sendEligibilityEmail = async () => {
     setEmailBusy(true); setError(''); setMessage('');
     try {
@@ -694,12 +716,6 @@ function ApplicationDetailRoute({ jobId, applicationId }: { jobId: string; appli
     finally { setEmailBusy(false); }
   };
 
-  const inviteInterview = async () => {
-    setError(''); setMessage('');
-    try { const result = await requestJson<{ status: string; error?: string }>(`/api/recruiter/jobs/${jobId}/applications/${applicationId}/interview-invite`, { method: 'POST' }); if (result.status !== 'sent') throw new Error(result.error || 'Interview invitation failed.'); setMessage('AI interview invitation sent.'); await load(); }
-    catch (e) { setError(e instanceof Error ? e.message : 'Could not invite the candidate to interview.'); }
-  };
-
   const isRejected = application ? (application.status === 'rejected' || application.current_stage === 'rejected' || Boolean(application.rejected_stage)) : false;
   const isFinalized = isRejected || application?.status === 'accepted';
   const threshold = application?.screening_threshold ?? 75;
@@ -710,23 +726,14 @@ function ApplicationDetailRoute({ jobId, applicationId }: { jobId: string; appli
     null;
   const round1CodingResult = getCodingResult('coding_assessment');
   const round2CodingResult = getCodingResult('coding_assessment_2');
-  const canAdvance = !isFinalized && (application?.current_stage === 'online_assessment'
-    ? application.screening?.status === 'ok' && application.screening.eligible === true && (application.screening.score ?? -1) >= threshold
-    : application?.current_stage === 'coding_assessment'
-      ? (application.shortlist_email_status === 'sent' || application.playlogix_assessment?.status === 'completed') && (round1CodingResult?.score ?? -1) >= codingThreshold
-      : application?.current_stage === 'coding_assessment_2'
-        ? (round2CodingResult?.score ?? -1) >= codingThreshold
-        : application?.current_stage === 'ai_interview'
-          ? (application.ai_interview_result?.score ?? -1) >= codingThreshold
-          : application?.current_stage === 'hr_round'
-            ? application.hr_round?.status === 'completed'
-            : true);
+  const canAdvance = !isFinalized;
   const advanceLabel = application?.current_stage === 'online_assessment'
     ? 'Advance to coding round 1'
     : 'Move candidate to next round';
 
   return <div className="page-view"><a className="back-link" href={isRejected ? `/recruiter/jobs/${jobId}/rejected` : `/recruiter/jobs/${jobId}/screening`}>{isRejected ? 'Back to Rejected list' : 'Back to CV screening'}</a>{application ? <>
     <header className="page-heading"><div><p className="section-eyebrow">Candidate review</p><h1>{application.applicant_name}</h1><p className="page-description">{application.email} | {isRejected ? <span className="status-pill status-rejected">Rejected</span> : application.status.replace(/_/g, ' ')}</p></div><a className="button button-secondary" href={`/api/recruiter/jobs/${jobId}/applications/${applicationId}/cv`}>Download CV</a></header>
+    {!isFinalized && application.current_stage === 'hr_round' ? <HRRoundPanel jobId={jobId} applicationId={applicationId} /> : null}
     <div className="detail-grid"><ApplicationReviewPage application={application} /><section className={`application-stage-panel${isRejected ? ' candidate-card-rejected' : ''}`}><h2>Hiring stage</h2><p>Current stage: <strong>{(isRejected ? application.rejected_stage ?? application.current_stage : application.current_stage).replace(/_/g, ' ')}</strong></p><p>CV screening threshold: <strong>{threshold}%</strong> | Stage pass threshold: <strong>{codingThreshold}%</strong></p>
       {isRejected ? (
         <div className="status-error">
@@ -739,7 +746,12 @@ function ApplicationDetailRoute({ jobId, applicationId }: { jobId: string; appli
           ) : null}
         </div>
       ) : null}
-      {!isFinalized && application.current_stage === 'online_assessment' && application.screening?.status === 'ok' && !application.screening.eligible ? <p className="status-error">CV match is below {threshold}%. Reject this application or review the CV manually.</p> : null}
+      {application.status === 'accepted' ? <div className={application.acceptance_email_status === 'failed' ? 'status-error' : 'result-summary'}>
+        <strong>Candidate selected</strong>
+        <p>{application.acceptance_email_status === 'sent' ? `Acceptance email sent to ${application.email}.` : application.acceptance_email_status === 'failed' ? `Acceptance email failed: ${application.acceptance_email_error || 'email provider error'}.` : 'Acceptance email was not sent.'}</p>
+        {application.acceptance_email_status !== 'sent' ? <button type="button" className="button button-secondary button-small" disabled={acceptEmailBusy} onClick={() => void retryAcceptanceEmail()}>{acceptEmailBusy ? 'Sending…' : 'Send or retry acceptance email'}</button> : null}
+      </div> : null}
+      {!isFinalized && application.current_stage === 'online_assessment' && application.screening?.status === 'ok' && !application.screening.eligible ? <p className="status-error">CV match is below {threshold}%. Recruiter review can still move this candidate forward.</p> : null}
       {!isFinalized && application.current_stage === 'online_assessment' && application.screening?.status === 'ok' && application.screening.eligible ? (
         application.eligibility_email_status === 'sent' ? (
           <p role="status">Eligibility email sent to candidate.</p>
@@ -749,12 +761,10 @@ function ApplicationDetailRoute({ jobId, applicationId }: { jobId: string; appli
           </button>
         )
       ) : null}
-      {!isFinalized && application.current_stage === 'online_assessment' && !application.screening?.status?.includes('failed') && application.screening?.status !== 'ok' ? <p>Run CV screening before advancing this candidate.</p> : null}
+      {!isFinalized && application.current_stage === 'online_assessment' && !application.screening?.status?.includes('failed') && application.screening?.status !== 'ok' ? <p>CV screening is pending. Recruiter review can still move this candidate forward.</p> : null}
       {!isFinalized && application.current_stage.startsWith('coding_assessment') ? <CodingAssessmentConfigPanel key={`${application.id}-${application.current_stage}`} jobId={jobId} applicationId={applicationId} playlogixAssessment={application.playlogix_assessment} onUpdated={load} /> : null}
       {round1CodingResult ? <p>Coding round 1 score: <strong>{round1CodingResult.score}%</strong> {round1CodingResult.score >= codingThreshold ? '— Eligible for next round' : `— Below ${codingThreshold}% threshold`}</p> : null}
       {round2CodingResult ? <p>Coding round 2 score: <strong>{round2CodingResult.score}%</strong> {round2CodingResult.score >= codingThreshold ? '— Eligible for next round' : `— Below ${codingThreshold}% threshold`}</p> : null}
-      {application.ai_interview_result ? <section className="result-summary"><h3>AI interview score: {application.ai_interview_result.score}%</h3><p>{application.ai_interview_result.summary}</p><p>AI recommendation: {application.ai_interview_result.recommendation.replace(/_/g, ' ')}</p></section> : null}
-      {!isFinalized && application.current_stage === 'ai_interview' && !application.ai_interview_result ? <button className="button button-primary" onClick={() => void inviteInterview()}>{application.ai_interview_status === 'invite_failed' ? 'Retry AI interview invitation' : 'Send AI interview invitation'}</button> : null}
       {error ? <p role="alert" className="status-error">{error}</p> : null}
       {message ? <p role="status">{message}</p> : null}
       {!isFinalized ? (
@@ -764,7 +774,6 @@ function ApplicationDetailRoute({ jobId, applicationId }: { jobId: string; appli
         </div>
       ) : null}
     </section></div>
-    {!isFinalized && application.current_stage === 'hr_round' ? <HRRoundPanel jobId={jobId} applicationId={applicationId} /> : null}
     <section className="jobs-panel extracted-resume-panel"><div className="panel-heading"><div><h2>Extracted CV text</h2><p>{application.resume_extraction_status === 'ready' ? 'Text extracted from the uploaded PDF. Review it before AI screening.' : application.resume_extraction_status === 'failed' ? `Extraction failed: ${application.resume_extraction_error || 'the PDF could not be read.'}` : 'Extract this CV from the hiring phase page before running AI screening.'}</p></div></div>{application.resume_extracted_text ? <details><summary>View extracted text</summary><pre>{application.resume_extracted_text}</pre></details> : null}</section>
   </> : <>{error ? <p role="alert" className="status-error">{error}</p> : <p role="status">Loading candidate...</p>}</>}</div>;
 }
@@ -871,7 +880,7 @@ function decodeRouteToken(token: string) {
   }
 }
 
-export default function App() {
+function AppContent() {
   const [pathname, setPathname] = useState(window.location.pathname);
   useEffect(() => {
     const syncPathname = () => setPathname(window.location.pathname);
@@ -907,7 +916,7 @@ export default function App() {
     return <RecruiterPortalGuard active="jobs"><RecruiterJobsRoute /></RecruiterPortalGuard>;
   }
 
-  const projectRoute = pathname.match(/^\/recruiter\/jobs\/([^/]+)\/(dashboard|results|screening|coding|coding-2|ai-interview|hr-round|rejected)\/?$/);
+  const projectRoute = pathname.match(/^\/recruiter\/jobs\/([^/]+)\/(dashboard|results|screening|coding|coding-2|hr-round|rejected)\/?$/);
   if (projectRoute) {
     const jobId = projectRoute[1];
     const tab = projectRoute[2] === 'results' ? 'dashboard' : projectRoute[2] as RecruiterProjectTab;
@@ -932,10 +941,8 @@ export default function App() {
     return <CandidateShell><AssessmentRoutePage token={decodeRouteToken(assessmentRoute[1])} /></CandidateShell>;
   }
 
-  const interviewRoute = pathname.match(/^\/interviews\/([^/]+)\/?$/);
-  if (interviewRoute) return <CandidateShell><CandidateInterviewPage token={decodeRouteToken(interviewRoute[1])} /></CandidateShell>;
-  const voiceInterviewRoute = pathname.match(/^\/voice-interviews\/([^/]+)\/?$/);
-  if (voiceInterviewRoute) return <CandidateShell><CandidateVoiceInterviewPage token={decodeRouteToken(voiceInterviewRoute[1])} /></CandidateShell>;
+  const hrInterviewRoute = pathname.match(/^\/hr-interviews\/([^/]+)\/?$/);
+  if (hrInterviewRoute) return <CandidateShell><CandidateVoiceInterviewPage token={decodeRouteToken(hrInterviewRoute[1])} /></CandidateShell>;
 
   if (pathname === '/candidate/applications' || pathname === '/candidate/applications/') return <CandidateShell><CandidateApplicationsRoute /></CandidateShell>;
 
@@ -945,4 +952,8 @@ export default function App() {
   }
 
   return <LandingRoute />;
+}
+
+export default function App() {
+  return <Suspense fallback={<main className="page-shell"><p role="status">Loading SwiftHyre...</p></main>}><AppContent /></Suspense>;
 }

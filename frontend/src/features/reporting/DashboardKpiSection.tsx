@@ -29,7 +29,6 @@ const STAGE_ORDER: Array<{ key: string; label: string }> = [
   { key: 'online_assessment', label: 'CV Screening' },
   { key: 'coding_assessment', label: 'Coding 1' },
   { key: 'coding_assessment_2', label: 'Coding 2' },
-  { key: 'ai_interview', label: 'AI Interview' },
   { key: 'hr_round', label: 'HR Round' },
 ];
 

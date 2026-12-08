@@ -33,9 +33,6 @@ src/swifthire/coding/scoring.py
 src/swifthire/coding/service.py
 src/swifthire/hr_rounds/__init__.py
 src/swifthire/hr_rounds/routes.py
-src/swifthire/interviews/__init__.py
-src/swifthire/interviews/routes.py
-src/swifthire/interviews/service.py
 src/swifthire/jobs/__init__.py
 src/swifthire/jobs/models.py
 src/swifthire/jobs/routes.py
@@ -61,8 +58,6 @@ src/swifthire/storage/cloudinary.py
 src/swifthire/storage/local.py
 src/swifthire/storage/minio.py
 src/swifthire/storage/s3.py
-src/swifthire/voice/__init__.py
-src/swifthire/voice/routes.py
 src/swifthire/workflow/__init__.py
 src/swifthire/workflow/models.py
 src/swifthire/workflow/routes.py

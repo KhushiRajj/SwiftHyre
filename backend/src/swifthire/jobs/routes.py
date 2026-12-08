@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from urllib.parse import urlparse
 
-from flask import Blueprint, current_app, jsonify, request, session
+from flask import Blueprint, jsonify, request, session
 
 from .service import get_job_service
 
@@ -57,8 +57,15 @@ def create_job():
     stages = data.get('stage_order') or []
     if not isinstance(stages, list) or any(not isinstance(stage, str) for stage in stages):
         return jsonify({'error': 'stage_order must be a list of stage names'}), 400
-    if 'ai_interview' in stages and 'coding_assessment' in stages and not coding_url and not current_app.config.get('PLAYLOGIX_MODE'):
-        return jsonify({'error': 'coding_assessment_url is required when an AI interview stage is configured'}), 400
+    criteria = data.get('screening_criteria', [])
+    if not isinstance(criteria, list) or any(not isinstance(item, str) for item in criteria) or len(criteria) > 20:
+        return jsonify({'error': 'screening_criteria must contain at most 20 strings'}), 400
+    if 'screening_threshold' in data:
+        try:
+            if not 0 <= int(data['screening_threshold']) <= 100:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({'error': 'screening_threshold must be between 0 and 100'}), 400
     if coding_url:
         parsed = urlparse(coding_url)
         if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
@@ -74,6 +81,8 @@ def create_job():
         public_slug=public_slug,
         stage_order=data.get('stage_order'),
         recommendation_threshold=data.get('recommendation_threshold'),
+        screening_threshold=data.get('screening_threshold'),
+        screening_criteria=criteria,
         coding_assessment_url=coding_url,
         company_name=str(data.get('company_name', '')).strip(),
         company_website=str(data.get('company_website', '')).strip(),
@@ -125,15 +134,18 @@ def update_job(job_id: str):
     stage_order = data.get('stage_order')
     if stage_order is not None and (not isinstance(stage_order, list) or any(not isinstance(stage, str) for stage in stage_order)):
         return jsonify({'error': 'stage_order must be a list of stage names'}), 400
+    if 'screening_criteria' in data and (not isinstance(data['screening_criteria'], list) or len(data['screening_criteria']) > 20 or any(not isinstance(item, str) for item in data['screening_criteria'])):
+        return jsonify({'error': 'screening_criteria must contain at most 20 strings'}), 400
+    if 'screening_threshold' in data:
+        try:
+            if not 0 <= int(data['screening_threshold']) <= 100:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({'error': 'screening_threshold must be between 0 and 100'}), 400
     if 'coding_assessment_url' in data and data['coding_assessment_url']:
         parsed = urlparse(str(data['coding_assessment_url']).strip())
         if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
             return jsonify({'error': 'external coding assessment link must be a valid http or https URL'}), 400
-    job = service.get_by_id(job_id)
-    final_stages = stage_order if stage_order is not None else (job.stage_order if job else [])
-    final_coding_url = str(data.get('coding_assessment_url', job.coding_assessment_url if job else '')).strip()
-    if 'ai_interview' in final_stages and 'coding_assessment' in final_stages and not final_coding_url and not current_app.config.get('PLAYLOGIX_MODE'):
-        return jsonify({'error': 'coding_assessment_url is required when an AI interview stage is configured'}), 400
     try:
         job = service.update_job(job_id, recruiter_id, **data)
     except ValueError:

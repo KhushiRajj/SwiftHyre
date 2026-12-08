@@ -9,8 +9,6 @@ from ..assessments.service import get_assessment_service
 from ..coding.models import CodingChallenge
 from ..coding.service import CodingChallengeService, get_coding_service
 from ..jobs.service import get_job_service
-from ..jobs.models import CV_SCREENING_THRESHOLD
-from ..interviews.service import get_interview_service
 from ..workflow.service import get_workflow_service
 from .schemas import ResultState
 
@@ -25,7 +23,6 @@ class ReportingService:
         assessment_service = get_assessment_service()
         coding_service = get_coding_service()
         workflow_service = get_workflow_service()
-        interview_service = get_interview_service()
         coding_challenges = coding_service.list_for_job(job_id)
         counts_by_status: dict[str, int] = {}
         candidates: list[dict] = []
@@ -44,7 +41,7 @@ class ReportingService:
                 'score': stored_match.get('score'),
                 'criteria': stored_match.get('criteria', []),
                 'summary': stored_match.get('summary'),
-                'eligible': stored_match.get('eligible'),
+                'eligible': isinstance(stored_match.get('score'), int) and not isinstance(stored_match.get('score'), bool) and stored_match.get('score') >= job.screening_threshold,
                 'method': stored_match.get('method'),
             }
             assessments = {
@@ -98,14 +95,6 @@ class ReportingService:
                         result = self._coding_stage_result(coding_service, coding_challenges, application.id)
                     else:
                         result = self._empty_result(stage, 'pending')
-                elif stage == 'ai_interview':
-                    interviews = interview_service.list_for_application(application.id)
-                    completed_interview = next((item for item in reversed(interviews) if item.status == 'completed'), None)
-                    result = ({
-                        'stage_key': stage, 'state': 'completed', 'score': (completed_interview.result or {}).get('score'),
-                        'criteria': (completed_interview.result or {}).get('criteria', []),
-                        'summary': (completed_interview.result or {}).get('summary'),
-                    } if completed_interview else self._empty_result(stage, 'pending'))
                 elif stage == 'hr_round':
                     hr_result = (application.hr_round or {}).get('result') or {}
                     result = ({
@@ -129,46 +118,7 @@ class ReportingService:
             available_actions = []
             if status != 'rejected' and current_stage in job.stage_order:
                 current_stage_index = job.stage_order.index(current_stage)
-                stage_ready = True
-                if current_stage == 'online_assessment':
-                    screening = application.screening_result or {}
-                    screening_score = screening.get('score')
-                    stage_ready = (
-                        screening.get('status') == 'ok'
-                        and screening.get('eligible') is True
-                        and isinstance(screening_score, int)
-                        and not isinstance(screening_score, bool)
-                        and screening_score >= CV_SCREENING_THRESHOLD
-                    )
-                elif current_stage == 'coding_assessment':
-                    external = (application.external_coding_results or {}).get('coding_assessment') or application.external_coding_result or {}
-                    internal = self._coding_stage_result(coding_service, coding_challenges, application.id)
-                    stage_ready = (
-                        application.shortlist_email_status == 'sent'
-                        and isinstance(external.get('score'), int) and not isinstance(external.get('score'), bool)
-                        and external['score'] >= job.recommendation_threshold
-                    ) or (
-                        application.shortlist_email_status == 'sent'
-                        and internal.get('state') == 'completed' and isinstance(internal.get('score'), int)
-                        and internal['score'] >= job.recommendation_threshold
-                    )
-                elif current_stage == 'coding_assessment_2':
-                    external = (application.external_coding_results or {}).get('coding_assessment_2') or {}
-                    stage_ready = (
-                        isinstance(external.get('score'), int)
-                        and not isinstance(external.get('score'), bool)
-                        and external['score'] >= job.recommendation_threshold
-                    )
-                elif current_stage == 'ai_interview':
-                    stage_ready = any(item.status == 'completed' and int((item.result or {}).get('score', -1)) >= job.recommendation_threshold for item in interview_service.list_for_application(application.id))
-                elif current_stage == 'hr_round':
-                    stage_ready = (application.hr_round or {}).get('status') == 'completed'
-                if current_stage_index + 1 < len(job.stage_order) and stage_ready:
-                    available_actions.append({
-                        'decision': 'advance',
-                        'expected_stage': current_stage,
-                    })
-                elif current_stage in {'ai_interview', 'hr_round'} and stage_ready:
+                if current_stage_index < len(job.stage_order):
                     available_actions.append({
                         'decision': 'advance',
                         'expected_stage': current_stage,
@@ -182,10 +132,6 @@ class ReportingService:
                 notification_states['shortlist'] = application.shortlist_email_status
             if application.rejection_email_status:
                 notification_states['rejection'] = application.rejection_email_status
-            interviews = interview_service.list_for_application(application.id)
-            if interviews:
-                notification_states['ai_interview'] = 'sent' if any(item.status in {'pending', 'completed'} for item in interviews) else 'failed'
-
             candidates.append({
                 'application_id': application.id,
                 'candidate_name': application.applicant_name,
@@ -215,7 +161,7 @@ class ReportingService:
                 'title': job.title,
                 'status': job.status,
                 'recommendation_threshold': job.recommendation_threshold,
-                'screening_threshold': CV_SCREENING_THRESHOLD,
+                'screening_threshold': job.screening_threshold,
             },
             'counts': counts,
             'candidates': candidates,

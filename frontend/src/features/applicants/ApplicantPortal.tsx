@@ -9,7 +9,7 @@ type Application = { id: string; job_id: string; public_slug: string; job_title:
 type ApplicantDocument = { id: string; filename: string; size_bytes: number; created_at: string };
 
 function stageLabel(value: string) {
-  const labels: Record<string, string> = { online_assessment: 'CV screening', coding_assessment: 'Coding round 1', coding_assessment_2: 'Coding round 2', ai_interview: 'AI interview', hr_round: 'HR round', rejected: 'Rejected' };
+  const labels: Record<string, string> = { online_assessment: 'CV screening', coding_assessment: 'Coding round 1', coding_assessment_2: 'Coding round 2', hr_round: 'HR round', rejected: 'Rejected' };
   return labels[value] ?? value.replace(/_/g, ' ');
 }
 

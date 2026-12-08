@@ -1,14 +1,16 @@
 import { useState, type FormEvent } from 'react';
 
-type JobInput = { title: string; description: string; stage_order: string[]; recommendation_threshold: number; coding_assessment_url: string; status: 'draft' | 'published' | 'closed'; company_name: string; company_website: string; company_linkedin: string; openings_count: number; application_deadline: string };
+type JobInput = { title: string; description: string; stage_order: string[]; recommendation_threshold: number; screening_threshold?: number; screening_criteria?: string[]; coding_assessment_url: string; status: 'draft' | 'published' | 'closed'; company_name: string; company_website: string; company_linkedin: string; openings_count: number; application_deadline: string };
 export type EditableJob = JobInput;
 
 export default function JobEditor({ onSave, initialJob }: { onSave?: (job: JobInput) => void | Promise<void>; initialJob?: EditableJob }) {
   const [title, setTitle] = useState(initialJob?.title ?? '');
   const [description, setDescription] = useState(initialJob?.description ?? '');
-  const [stageOrder, setStageOrder] = useState(initialJob?.stage_order.join(',') ?? 'online_assessment,coding_assessment,coding_assessment_2,ai_interview,hr_round');
+  const [stageOrder, setStageOrder] = useState(initialJob?.stage_order.join(',') ?? 'online_assessment,coding_assessment,coding_assessment_2,hr_round');
   const [codingAssessmentUrl, setCodingAssessmentUrl] = useState(initialJob?.coding_assessment_url ?? '');
   const [recommendationThreshold, setRecommendationThreshold] = useState(String(initialJob?.recommendation_threshold ?? 60));
+  const [screeningThreshold, setScreeningThreshold] = useState(String(initialJob?.screening_threshold ?? 75));
+  const [screeningCriteria, setScreeningCriteria] = useState((initialJob?.screening_criteria ?? []).join('\n'));
   const [status, setStatus] = useState<JobInput['status']>(initialJob?.status ?? 'published');
   const [companyName, setCompanyName] = useState(initialJob?.company_name ?? '');
   const [companyWebsite, setCompanyWebsite] = useState(initialJob?.company_website ?? '');
@@ -32,19 +34,24 @@ export default function JobEditor({ onSave, initialJob }: { onSave?: (job: JobIn
       setError('Recommendation threshold must be between 0 and 100.');
       return;
     }
+    const cvThreshold = Number(screeningThreshold);
+    if (!Number.isInteger(cvThreshold) || cvThreshold < 0 || cvThreshold > 100) {
+      setError('CV screening threshold must be a whole number between 0 and 100.');
+      return;
+    }
     const openings = Number(openingsCount);
     if (!Number.isInteger(openings) || openings < 1) {
       setError('Number of openings must be at least 1.');
       return;
     }
-    const stages = stageOrder.split(',').map((stage) => stage.trim()).filter(Boolean);
+    const stages = stageOrder.split(',').map((stage) => stage.trim()).filter((stage) => Boolean(stage) && stage !== 'ai_interview');
     if (!stages.length) {
       setError('Add at least one hiring stage.');
       return;
     }
     setSaving(true);
     try {
-      await onSave?.({ title: title.trim(), description: description.trim(), stage_order: stages, recommendation_threshold: threshold, coding_assessment_url: codingAssessmentUrl.trim(), status, company_name: companyName.trim(), company_website: companyWebsite.trim(), company_linkedin: companyLinkedin.trim(), openings_count: openings, application_deadline: applicationDeadline });
+      await onSave?.({ title: title.trim(), description: description.trim(), stage_order: stages, recommendation_threshold: threshold, screening_threshold: cvThreshold, screening_criteria: screeningCriteria.split('\n').map((item) => item.trim()).filter(Boolean).slice(0, 20), coding_assessment_url: codingAssessmentUrl.trim(), status, company_name: companyName.trim(), company_website: companyWebsite.trim(), company_linkedin: companyLinkedin.trim(), openings_count: openings, application_deadline: applicationDeadline });
       setSaved(true);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Could not save this job.');
@@ -77,12 +84,21 @@ export default function JobEditor({ onSave, initialJob }: { onSave?: (job: JobIn
       </label>
       <label>
         Hiring stage order
-        <small>Enter stages in sequence: online_assessment, coding_assessment, coding_assessment_2, ai_interview, hr_round.</small>
+        <small>Candidates who pass coding_assessment_2 move directly to hr_round.</small>
         <input
           aria-label="Stage order"
           value={stageOrder}
           onChange={(e) => setStageOrder(e.target.value)}
         />
+      </label>
+      <label>
+        CV screening criteria
+        <small>One job-related requirement per line. The AI will use these to assess resume evidence.</small>
+        <textarea aria-label="CV screening criteria" value={screeningCriteria} onChange={(e) => setScreeningCriteria(e.target.value)} placeholder={'Relevant experience with React\nExperience designing REST APIs\nClear written communication'} />
+      </label>
+      <label>
+        Minimum CV match score (default 75%)
+        <input aria-label="CV screening threshold" type="number" min="0" max="100" value={screeningThreshold} onChange={(e) => setScreeningThreshold(e.target.value)} />
       </label>
       <label>
         Minimum score to pass a hiring stage (default 60%)

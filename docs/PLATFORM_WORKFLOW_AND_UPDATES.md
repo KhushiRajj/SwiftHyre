@@ -12,7 +12,7 @@ SwiftHyre isolates recruiter and candidate workspaces cleanly with separate entr
   - Unauthenticated access renders the recruiter authentication view inline rather than redirecting away.
   - Signing in while a candidate session is active opens an in-place account-switch dialog.
   - The sidebar displays the recruiter's **Company name** (`Recruiter.company_name`, falling back to the latest job's `company_name` or recruiter name in `GET /api/auth/me`) along with company initials.
-  - Project routes: `/recruiter/jobs`, `/recruiter/jobs/new`, `/recruiter/jobs/:jobId/edit`, `/recruiter/jobs/:jobId/dashboard`, `/recruiter/jobs/:jobId/screening`, `/recruiter/jobs/:jobId/coding`, `/recruiter/jobs/:jobId/coding-2`, `/recruiter/jobs/:jobId/ai-interview`, `/recruiter/jobs/:jobId/hr-round`, and `/recruiter/jobs/:jobId/rejected`.
+  - Project routes: `/recruiter/jobs`, `/recruiter/jobs/new`, `/recruiter/jobs/:jobId/edit`, `/recruiter/jobs/:jobId/dashboard`, `/recruiter/jobs/:jobId/screening`, `/recruiter/jobs/:jobId/coding`, `/recruiter/jobs/:jobId/coding-2`, `/recruiter/jobs/:jobId/hr-round`, and `/recruiter/jobs/:jobId/rejected`.
 - **Candidate portal**: `/applicants` (sign-in at `/applicants/login`)
   - Minimal navigation bar (`CandidateShell`) containing only the **SwiftHyre** brand lockup and **Log out**.
   - Public job listings (`/jobs/:slug`) and candidate application/status tracking.
@@ -29,14 +29,14 @@ SwiftHyre isolates recruiter and candidate workspaces cleanly with separate entr
 3. **PlayLogix Coding Rounds (`coding_assessment`, `coding_assessment_2`)**
    - Default pass threshold (`recommendation_threshold`) is `60%`.
    - Recruiters configure `Difficulty Level` (`easy`, `medium`, `hard`), `DSA Questions` (`1–10`), and `Include Aptitude`, then generate and email the PlayLogix assessment link via `PlaylogixClient` (`mock` or `live` mode).
-   - **Sync Playlogix Results** (`POST .../playlogix/sync`) or webhook (`POST /api/public/coding/playlogix/webhook`, deduplicated by `provider_assessment_id`) automatically saves the score and shows **Move candidate to next round** once `score >= threshold`.
-4. **AI Interview & HR Round**
-   - Eligible candidates can be invited to the AI interview stage (`ai_interview`) and progressed into the recruiter-led `hr_round`.
+   - **Sync Playlogix Results** (`POST .../playlogix/sync`) or webhook (`POST /api/public/coding/playlogix/webhook`, deduplicated by `provider_assessment_id`) saves the score. A passing round 2 score automatically advances to HR, generates questions, and emails the candidate a private voice-interview link. A failing score automatically rejects the candidate and sends the rejection email.
+4. **HR Round**
+   - Candidates who pass coding round 2 complete a consent-based Gemini Live interview. Groq-compatible model output summarizes job-related transcript evidence for recruiter review; recruiters retain the final selection decision.
 5. **Rejection Workflow**
    - Rejecting a candidate (`POST /api/recruiter/jobs/:jobId/applications/:applicationId/decisions` with `decision: "reject"`) automatically:
      - Updates `status = "rejected"`, `current_stage = "rejected"`, and records `rejected_stage`.
      - Sends a rejection email through the configured `email_sender` (with a **Retry rejection email** endpoint at `POST .../rejection-email` if delivery fails).
-     - Removes the candidate from active stage tabs (`CV screening`, `Coding round 1`, `Coding round 2`, `AI interview`, `HR round`), active dashboard lists/grids, and the **Full modal** candidate cycle.
+     - Removes the candidate from active stage tabs (`CV screening`, `Coding round 1`, `Coding round 2`, `HR round`), active dashboard lists/grids, and the **Full modal** candidate cycle.
      - Displays rejected candidates exclusively in red in the **Rejected** tab (`/recruiter/jobs/:jobId/rejected`), while updating active vs. rejected counts across phase tabs, dashboard header counters, and KPI cards.
    - Late screening worker syncs do not overwrite finalized `rejected` or `accepted` statuses.
 
@@ -44,7 +44,7 @@ SwiftHyre isolates recruiter and candidate workspaces cleanly with separate entr
 
 - **Collective KPI Statistics (`Chart.js`)**: [DashboardKpiSection.tsx](../frontend/src/features/reporting/DashboardKpiSection.tsx) renders summary KPI cards (**Total applicants**, **Active pipeline**, **Selected**, **Rejected**, and **Avg CV / Coding**) alongside a Chart.js **Pipeline Distribution** bar chart and **Outcome Breakdown** doughnut chart.
 - **View Modes**: [RecruiterDashboard.tsx](../frontend/src/features/reporting/RecruiterDashboard.tsx) provides **Grid view**, **List view**, and **Full modal** switching (with Previous/Next navigation and candidate selector scoped to active candidates).
-- **Remove Project**: `DELETE /api/recruiter/jobs/:jobId` removes a job project along with its associated applications, stored CVs, workflow decisions, assessments, coding records, and interviews. Accessible from `/recruiter`, `/recruiter/jobs`, and the Job Project header.
+- **Remove Project**: `DELETE /api/recruiter/jobs/:jobId` removes a job project along with its associated applications, stored CVs, workflow decisions, assessments, and coding records. Accessible from `/recruiter`, `/recruiter/jobs`, and the Job Project header.
 
 ## 4. Email, Configuration & Logs
 

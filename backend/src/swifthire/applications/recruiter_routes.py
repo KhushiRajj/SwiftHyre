@@ -5,15 +5,21 @@ from datetime import datetime, timezone
 from flask import Blueprint, Response, current_app, jsonify, request, session
 
 from ..coding.playlogix import PlaylogixClient, PlaylogixError
-from ..jobs.models import CV_SCREENING_THRESHOLD
 from ..jobs.service import get_job_service
-from ..interviews.service import get_interview_service
-from ..notifications.branding import build_coding_assessment_email, send_email_with_branding
+from ..notifications.branding import build_coding_assessment_email, send_branded_email, send_email_with_branding
 from ..screening.queue import ScreeningQueue
 from ..screening import ExtractionError, ResumeExtractor
 from .service import get_application_service
 
 recruiter_applications_bp = Blueprint('recruiter_applications', __name__, url_prefix='/api/recruiter')
+
+
+def _screening_for_job(application, job):
+    result = dict(application.screening_result or {})
+    if result.get('status') == 'ok' and isinstance(result.get('score'), int) and not isinstance(result.get('score'), bool):
+        result['eligible'] = result['score'] >= job.screening_threshold
+        result['threshold'] = job.screening_threshold
+    return result
 
 
 def _sync_screening_results(job_id: str | None = None) -> None:
@@ -47,7 +53,7 @@ def list_applications(job_id: str):
 
     _sync_screening_results(job_id)
     applications = get_application_service().list_for_job(job_id)
-    return jsonify([{**app.to_dict(), 'screening': app.screening_result, 'shortlist_email_status': app.shortlist_email_status, 'rejected_stage': app.rejected_stage, 'rejection_email_status': app.rejection_email_status, 'rejection_email_sent_at': app.rejection_email_sent_at, 'rejection_email_error': app.rejection_email_error, 'external_coding_result': app.external_coding_result, 'resume_extraction_status': 'ready' if app.resume_extracted_text else 'failed' if app.resume_extraction_error else 'pending', 'resume_extraction_error': app.resume_extraction_error} for app in applications])
+    return jsonify([{**app.to_dict(), 'screening': _screening_for_job(app, job), 'screening_threshold': job.screening_threshold, 'recommendation_threshold': job.recommendation_threshold, 'shortlist_email_status': app.shortlist_email_status, 'rejected_stage': app.rejected_stage, 'rejection_email_status': app.rejection_email_status, 'rejection_email_sent_at': app.rejection_email_sent_at, 'rejection_email_error': app.rejection_email_error, 'external_coding_result': app.external_coding_result, 'resume_extraction_status': 'ready' if app.resume_extracted_text else 'failed' if app.resume_extraction_error else 'pending', 'resume_extraction_error': app.resume_extraction_error} for app in applications])
 
 
 @recruiter_applications_bp.post('/jobs/<job_id>/applications/extract')
@@ -133,7 +139,7 @@ def get_application(job_id: str, application_id: str):
         return jsonify({'error': 'application not found'}), 404
 
     response = application.to_dict()
-    response['screening'] = application.screening_result or {
+    response['screening'] = _screening_for_job(application, job) or {
         'score': None, 'criteria': [], 'summary': 'Not screened yet.', 'status': 'pending',
     }
     response['resume_extracted_text'] = application.resume_extracted_text
@@ -158,12 +164,11 @@ def get_application(job_id: str, application_id: str):
     response['rejection_email_status'] = application.rejection_email_status
     response['rejection_email_sent_at'] = application.rejection_email_sent_at
     response['rejection_email_error'] = application.rejection_email_error
+    response['acceptance_email_status'] = application.acceptance_email_status
+    response['acceptance_email_sent_at'] = application.acceptance_email_sent_at
+    response['acceptance_email_error'] = application.acceptance_email_error
     response['recommendation_threshold'] = job.recommendation_threshold
-    response['screening_threshold'] = CV_SCREENING_THRESHOLD
-    interviews = get_interview_service().list_for_application(application_id)
-    latest_interview = interviews[-1] if interviews else None
-    response['ai_interview_status'] = latest_interview.status if latest_interview else None
-    response['ai_interview_result'] = latest_interview.result if latest_interview and latest_interview.status == 'completed' else None
+    response['screening_threshold'] = job.screening_threshold
     return jsonify(response)
 
 
@@ -204,24 +209,23 @@ def send_eligibility_email(job_id: str, application_id: str):
         return jsonify({'error': 'application not found'}), 404
     if application.status in {'rejected', 'accepted'}:
         return jsonify({'error': 'candidate is no longer active in this hiring process'}), 409
-    if not application.screening_result or not application.screening_result.get('eligible'):
+    screening = _screening_for_job(application, job)
+    if not screening.get('eligible'):
         return jsonify({'error': 'candidate must pass CV screening before sending the eligibility email'}), 409
     if application.eligibility_email_status == 'sent':
         return jsonify({'error': 'eligibility email has already been sent'}), 409
 
     company = job.company_name.strip() if job.company_name else 'SwiftHyre'
     subject = f'You qualified in CV screening for {job.title}'
-    body = (
-        f'Hi {application.applicant_name},\n\n'
-        f'Congratulations! You have qualified in the CV screening round for {job.title} at {company}.\n\n'
-        f'Please wait for emails from SwiftHyre for the further selection process.\n\n'
-        f'Best regards,\nSwiftHyre Recruiting Team'
-    )
-    result = current_app.extensions['email_sender'].send(
-        application.email,
-        subject,
-        body,
-        f'eligibility:{application.id}',
+    result = send_branded_email(
+        current_app.extensions['email_sender'], application.email, subject,
+        f'eligibility:{application.id}', recipient_name=application.applicant_name,
+        heading='You are moving forward',
+        paragraphs=[
+            f'Congratulations. Your application for {job.title} at {company} has met the requirements to progress beyond the CV screening stage.',
+            'The hiring team will share details of the next assessment or process update with you by email. Please keep an eye on your inbox.',
+        ],
+        company_name=company, category='Application progress',
     )
     application.eligibility_email_status = result.status
     if result.status == 'sent':
@@ -261,6 +265,29 @@ def retry_rejection_email(job_id: str, application_id: str):
     })
 
 
+@recruiter_applications_bp.post('/jobs/<job_id>/applications/<application_id>/acceptance-email')
+def retry_acceptance_email(job_id: str, application_id: str):
+    recruiter_id = session.get('recruiter_id')
+    if not recruiter_id:
+        return jsonify({'error': 'authentication required'}), 401
+    job = get_job_service().get_by_id(job_id)
+    if job is None or job.recruiter_id != recruiter_id:
+        return jsonify({'error': 'forbidden'}), 403
+    application = get_application_service().get_by_id(application_id)
+    if application is None or application.job_id != job_id:
+        return jsonify({'error': 'application not found'}), 404
+    if application.status != 'accepted':
+        return jsonify({'error': 'candidate is not accepted'}), 409
+    if application.acceptance_email_status == 'sent':
+        return jsonify({'error': 'acceptance email has already been sent'}), 409
+    from ..workflow.service import send_acceptance_email
+    result = send_acceptance_email(application, job, retry=True)
+    get_application_service().save()
+    return jsonify({'status': result.status, 'error': result.error,
+                    'acceptance_email_status': application.acceptance_email_status,
+                    'acceptance_email_error': application.acceptance_email_error})
+
+
 @recruiter_applications_bp.post('/jobs/<job_id>/applications/<application_id>/shortlist')
 def shortlist_application(job_id: str, application_id: str):
     recruiter_id = session.get('recruiter_id')
@@ -276,15 +303,20 @@ def shortlist_application(job_id: str, application_id: str):
         return jsonify({'error': 'candidate is no longer active in this hiring process'}), 409
     if application.current_stage != 'coding_assessment':
         return jsonify({'error': 'advance the candidate to coding round 1 before sending its invitation'}), 409
-    if not application.screening_result or not application.screening_result.get('eligible'):
-        return jsonify({'error': 'candidate must pass resume screening before shortlisting'}), 409
     if not job.coding_assessment_url:
         return jsonify({'error': 'add the external coding assessment link to this job first'}), 409
-    result = current_app.extensions['email_sender'].send(
-        application.email,
-        f'You are shortlisted for {job.title}',
-        f"Hi {application.applicant_name},\n\nYour CV has been shortlisted for {job.title}. Please complete the external coding assessment here:\n{job.coding_assessment_url}\n\nAfter the coding stage, shortlisted candidates will receive an AI interview invitation.",
-        f'shortlist:{application.id}',
+    result = send_branded_email(
+        current_app.extensions['email_sender'], application.email,
+        f'Coding assessment invitation for {job.title} | SwiftHyre',
+        f'shortlist:{application.id}', recipient_name=application.applicant_name,
+        heading='You have been shortlisted',
+        paragraphs=[
+            f'The hiring team has moved your application for {job.title} at {job.company_name.strip() if job.company_name else "SwiftHyre"} to the coding assessment stage.',
+            'Please use the secure link below to complete the coding assessment. Candidates who meet the required score in Coding Assessment 2 will be invited to the HR interview.',
+        ],
+        company_name=job.company_name.strip() if job.company_name else 'SwiftHyre',
+        category='Coding assessment', action_label='Open coding assessment',
+        action_url=job.coding_assessment_url,
     )
     application.shortlist_email_status = result.status
     if result.status == 'sent':
@@ -304,8 +336,11 @@ def record_external_coding_result(job_id: str, application_id: str):
     application = get_application_service().get_by_id(application_id)
     if application is None or application.job_id != job_id:
         return jsonify({'error': 'application not found'}), 404
-    if application.current_stage != 'coding_assessment' or application.shortlist_email_status != 'sent' or application.status in {'rejected', 'accepted'}:
-        return jsonify({'error': 'candidate is not currently awaiting an external coding result'}), 409
+    if application.current_stage not in {'coding_assessment', 'coding_assessment_2'} or application.status in {'rejected', 'accepted'}:
+        return jsonify({'error': 'candidate is not currently awaiting a coding result'}), 409
+    stage = application.current_stage
+    if stage == 'coding_assessment' and application.shortlist_email_status != 'sent':
+        return jsonify({'error': 'candidate must receive the coding round 1 invitation before a score can be recorded'}), 409
     payload = request.get_json(silent=True) or {}
     score = payload.get('score')
     if isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 100:
@@ -317,11 +352,15 @@ def record_external_coding_result(job_id: str, application_id: str):
     }
     application.external_coding_result = result_entry
     results_by_stage = dict(application.external_coding_results or {})
-    results_by_stage[application.current_stage] = result_entry
+    results_by_stage[stage] = result_entry
     application.external_coding_results = results_by_stage
     application.status = 'coding_completed' if score >= job.recommendation_threshold else 'coding_not_passed'
     get_application_service().save()
-    return jsonify({'status': application.status, 'external_coding_result': application.external_coding_result})
+    outcome = None
+    if stage == 'coding_assessment_2':
+        from ..hr_rounds.service import process_coding_round_2_result
+        outcome = process_coding_round_2_result(application, job)
+    return jsonify({'status': application.status, 'external_coding_result': application.external_coding_result, 'outcome': outcome})
 
 
 @recruiter_applications_bp.put('/jobs/<job_id>/applications/<application_id>/coding-assessment-config')
@@ -566,8 +605,13 @@ def sync_playlogix_assessment(job_id: str, application_id: str):
 
     application.status = 'coding_completed' if res['score'] >= job.recommendation_threshold else 'coding_not_passed'
     get_application_service().save()
+    outcome = None
+    if stage == 'coding_assessment_2':
+        from ..hr_rounds.service import process_coding_round_2_result
+        outcome = process_coding_round_2_result(application, job)
     return jsonify({
         'status': application.status,
         'external_coding_result': external_coding_result,
         'playlogix_assessment': updated_assessment,
+        'outcome': outcome,
     })

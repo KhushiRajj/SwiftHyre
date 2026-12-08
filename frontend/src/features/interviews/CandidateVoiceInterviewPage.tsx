@@ -1,145 +1,336 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
-import { requestJson } from '../../api';
+import { useEffect, useRef, useState } from 'react';
+import { useHrMeetSession } from './useHrMeetSession';
 
-type Turn = { question: string; answer: string };
-type LiveSession = { token: string; model: string; api_version: string };
+function getInitials(name?: string): string {
+  const words = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  if (words.length === 1 && words[0].length >= 2) return words[0].slice(0, 2).toUpperCase();
+  return 'YOU';
+}
 
-function bytesToBase64(bytes: Uint8Array) {
-  let binary = '';
-  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  return btoa(binary);
+function formatTimer(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 export default function CandidateVoiceInterviewPage({ token }: { token: string }) {
-  const [consent, setConsent] = useState(false);
-  const [started, setStarted] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
-  const [maxReached, setMaxReached] = useState(false);
-  const [transcript, setTranscript] = useState<Turn[]>([]);
-  const [status, setStatus] = useState('Your audio is processed live to conduct the interview. SwiftHyre stores the submitted transcript, not raw audio. You can use the text interview instead.');
-  const [error, setError] = useState('');
-  const socketRef = useRef<WebSocket | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const processorRef = useRef<ScriptProcessorNode | null>(null);
-  const playAtRef = useRef(0);
-  const transcriptRef = useRef<Turn[]>([]);
-  const currentQuestionRef = useRef('');
-  const currentAnswerRef = useRef('');
-  const outputTextRef = useRef('');
-  const setupReadyRef = useRef(false);
+  const {
+    phase,
+    hrInfo,
+    consent,
+    setConsent,
+    muted,
+    toggleMute,
+    captionsEnabled,
+    setCaptionsEnabled,
+    aiSpeaking,
+    candidateSpeaking,
+    interrupted,
+    waitingSeconds,
+    micLevel,
+    elapsedSeconds,
+    liveCaption,
+    conversation,
+    error,
+    statusText,
+    startCall,
+    sendTextMessage,
+    endAndSubmitCall,
+  } = useHrMeetSession({ token });
 
-  const release = () => {
-    processorRef.current?.disconnect(); processorRef.current = null;
-    streamRef.current?.getTracks().forEach((track) => track.stop()); streamRef.current = null;
-    socketRef.current?.close(); socketRef.current = null;
-    void audioContextRef.current?.close(); audioContextRef.current = null;
+  const [chatOpen, setChatOpen] = useState(false);
+  const [draftMessage, setDraftMessage] = useState('');
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+  }, []);
+
+  useEffect(() => {
+    if (chatOpen) chatEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+  }, [chatOpen, conversation.length]);
+
+  const candidateLabel = (hrInfo?.candidate_name || '').trim() || 'You';
+  const candidateInitials = getInitials(hrInfo?.candidate_name);
+
+  if (phase === 'completed') {
+    return (
+      <section className="interview-card interview-complete">
+        <span className="voice-complete-mark" aria-hidden="true">✓</span>
+        <p className="section-eyebrow">Interview complete</p>
+        <h1>Thank you for your time.</h1>
+        <p>{statusText}</p>
+      </section>
+    );
+  }
+
+  if (phase === 'loading') {
+    return (
+      <section className="interview-card">
+        <p role="status">Loading HR interview room…</p>
+      </section>
+    );
+  }
+
+  if (phase === 'lobby') {
+    return (
+      <section className="meet-lobby" aria-label="HR interview green room">
+        <div className="meet-lobby-preview">
+          <div className="meet-lobby-stage">
+            <div className="meet-lobby-avatar" aria-hidden="true">{candidateInitials}</div>
+            <span className="meet-lobby-tag">Voice-only call · No camera required</span>
+          </div>
+          <div className="meet-lobby-meta">
+            <span>Ready with your microphone</span>
+            <small>Natural conversation · Interrupt anytime · 5s pause window</small>
+          </div>
+        </div>
+
+        <div className="meet-lobby-join">
+          <p className="section-eyebrow">{hrInfo?.company_name || 'SwiftHyre'} · HR round</p>
+          <h1>{hrInfo?.job_title || 'HR interview'}</h1>
+          <p className="meet-lobby-desc">
+            Join a live, natural-language voice call with SwiftHyre AI HR. The interviewer will chat about your CV,
+            experience, and projects alongside casual HR questions.
+          </p>
+
+          {error ? <p role="alert" className="voice-error-banner">{error}</p> : null}
+
+          <label className="consent-control">
+            <input
+              type="checkbox"
+              checked={consent}
+              onChange={(event) => setConsent(event.target.checked)}
+            />
+            <span>
+              I agree to process my interview audio live with the configured voice provider and my transcript with the
+              configured AI model for recruiter evaluation. No raw audio, video, or facial/emotion analysis is used.
+            </span>
+          </label>
+
+          <p className="meet-lobby-note" role="status">{statusText}</p>
+
+          <button
+            type="button"
+            className="button button-primary meet-join-btn"
+            disabled={!consent || !hrInfo}
+            onClick={() => void startCall()}
+          >
+            Join interview
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const liveBadgeLabel = phase === 'connecting'
+    ? 'Connecting…'
+    : phase === 'submitting'
+      ? 'Submitting…'
+      : phase === 'submit_error'
+        ? 'Call ended'
+        : muted
+          ? 'Mic muted'
+          : waitingSeconds > 0
+            ? `Waiting ${waitingSeconds}s…`
+            : interrupted
+              ? 'Interrupted — listening'
+              : aiSpeaking
+                ? 'AI HR speaking'
+                : candidateSpeaking
+                  ? 'Listening to you…'
+                  : 'Listening…';
+
+  const handleChatSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (phase !== 'live' || !draftMessage.trim()) return;
+    sendTextMessage(draftMessage);
+    setDraftMessage('');
   };
-  useEffect(() => () => release(), []);
 
-  const start = async () => {
-    setBusy(true); setError('');
-    try {
-      const session = await requestJson<LiveSession>(`/api/voice-interviews/${encodeURIComponent(token)}/session`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consent: true }),
-      });
-      const socket = new WebSocket(`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?access_token=${encodeURIComponent(session.token)}`);
-      socketRef.current = socket;
-      socket.onopen = () => socket.send(JSON.stringify({ setup: { model: session.model, generationConfig: { responseModalities: ['AUDIO'] }, inputAudioTranscription: {}, outputAudioTranscription: {}, sessionResumption: {} } }));
-      socket.onmessage = (event) => {
-        const message = JSON.parse(event.data) as { setupComplete?: unknown; serverContent?: { inputTranscription?: { text?: string }; outputTranscription?: { text?: string }; turnComplete?: boolean; modelTurn?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> } } };
-        const content = message.serverContent;
-        if (message.setupComplete && !setupReadyRef.current) {
-          setupReadyRef.current = true;
-          void beginAudio(socket).then(() => {
-            setStarted(true); setStatus('Live interview connected. Speak naturally; you can stop when you are ready to submit.');
-            socket.send(JSON.stringify({ clientContent: { turns: [{ role: 'user', parts: [{ text: 'Begin the interview now.' }] }], turnComplete: true } }));
-          }).catch((cause: unknown) => { release(); setError(cause instanceof Error ? cause.message : 'Could not access the microphone.'); });
-        }
-        if (!content) return;
-        if (content.inputTranscription?.text) currentAnswerRef.current += content.inputTranscription.text;
-        if (content.outputTranscription?.text) outputTextRef.current += content.outputTranscription.text;
-        for (const part of content.modelTurn?.parts ?? []) {
-          const audio = part.inlineData?.data;
-          if (audio) void playAudio(audio, audioContextRef, playAtRef);
-        }
-        if (content.turnComplete && outputTextRef.current.trim()) {
-          if (currentQuestionRef.current.trim() && currentAnswerRef.current.trim()) {
-            transcriptRef.current = [...transcriptRef.current, { question: currentQuestionRef.current.trim(), answer: currentAnswerRef.current.trim() }].slice(0, 5);
-            setTranscript(transcriptRef.current);
-            if (transcriptRef.current.length >= 5) {
-              processorRef.current?.disconnect(); processorRef.current = null;
-              streamRef.current?.getTracks().forEach((track) => track.stop()); streamRef.current = null;
-              setMaxReached(true); setStatus('You have completed five questions. Finish and submit your transcript when ready.');
-              outputTextRef.current = '';
-              return;
-            }
-          }
-          currentQuestionRef.current = outputTextRef.current.trim();
-          outputTextRef.current = '';
-          currentAnswerRef.current = '';
-        }
-      };
-      socket.onerror = () => setError('The voice connection failed. You can retry or use the text interview.');
-      socket.onclose = () => { if (!done) setStatus('Voice connection closed. Submit the transcript or start a new session.'); };
-      setStatus('Connecting to the live interview…');
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not start the voice interview.');
-      release();
-    } finally { setBusy(false); }
-  };
+  return (
+    <section className="meet-call-shell" aria-label="Live HR interview call">
+      <header className="meet-topbar">
+        <div className="meet-topbar-title">
+          <span className="voice-live-indicator" aria-hidden="true" />
+          <strong>HR Interview</strong>
+          <span>·</span>
+          <span>{hrInfo?.job_title || 'SwiftHyre'}</span>
+        </div>
+        <div className="meet-topbar-status">
+          <span className="meet-timer" aria-label="Call duration">{formatTimer(elapsedSeconds)}</span>
+          <span className={`meet-state-pill${waitingSeconds > 0 ? ' is-waiting' : aiSpeaking ? ' is-ai' : ''}`}>
+            {liveBadgeLabel}
+          </span>
+        </div>
+      </header>
 
-  const beginAudio = async (socket: WebSocket) => {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-    streamRef.current = stream;
-    const context = new AudioContext({ sampleRate: 16000 });
-    audioContextRef.current = context;
-    const source = context.createMediaStreamSource(stream);
-    const processor = context.createScriptProcessor(4096, 1, 1);
-    const mutedOutput = context.createGain();
-    mutedOutput.gain.value = 0;
-    processorRef.current = processor;
-    processor.onaudioprocess = (event) => {
-      if (socket.readyState !== WebSocket.OPEN || !setupReadyRef.current) return;
-      const input = event.inputBuffer.getChannelData(0);
-      const pcm = new Int16Array(input.length);
-      for (let i = 0; i < input.length; i++) pcm[i] = Math.max(-1, Math.min(1, input[i])) * 0x7fff;
-      socket.send(JSON.stringify({ realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: bytesToBase64(new Uint8Array(pcm.buffer)) } } }));
-    };
-    source.connect(processor); processor.connect(mutedOutput); mutedOutput.connect(context.destination);
-  };
+      {error ? <p role="alert" className="voice-error-banner meet-error-banner">{error}</p> : null}
 
-  const finish = async () => {
-    const turns = [...transcriptRef.current];
-    if (currentQuestionRef.current.trim() && currentAnswerRef.current.trim() && turns.length < 5) turns.push({ question: currentQuestionRef.current.trim(), answer: currentAnswerRef.current.trim() });
-    if (!turns.length) { setError('Complete at least one question before submitting.'); return; }
-    setBusy(true); setError(''); release();
-    try {
-      await requestJson(`/api/voice-interviews/${encodeURIComponent(token)}/complete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ transcript: turns }) });
-      setDone(true); setStatus('Your interview transcript has been submitted for recruiter review.');
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not submit the interview.'); }
-    finally { setBusy(false); }
-  };
+      <div className={`meet-workspace${chatOpen ? ' with-drawer' : ''}`}>
+        <div className="meet-stage-column">
+          <div className="meet-stage-grid">
+            <article className={`meet-tile meet-tile-hr${aiSpeaking ? ' is-speaking' : ''}`}>
+              <div className={`meet-ai-orb${aiSpeaking ? ' is-speaking' : ''}${interrupted ? ' is-interrupted' : ''}`}>
+                <span className="meet-orb-ring meet-orb-ring-outer" aria-hidden="true" />
+                <span className="meet-orb-ring meet-orb-ring-inner" aria-hidden="true" />
+                <div className="meet-avatar-circle meet-avatar-hr" aria-hidden="true">SH</div>
+              </div>
+              <div className="meet-tile-footer">
+                <span className="meet-nameplate">
+                  {aiSpeaking ? (
+                    <span className="voice-speaking-bars" aria-hidden="true"><i /><i /><i /><i /></span>
+                  ) : null}
+                  <strong>SwiftHyre AI HR</strong>
+                </span>
+                <span className="meet-role-pill">
+                  {aiSpeaking ? 'Speaking' : interrupted ? 'Interrupted' : 'Listening'}
+                </span>
+              </div>
+            </article>
 
-  if (done) return <section className="interview-card interview-complete"><p className="section-eyebrow">Interview complete</p><h1>Thank you for your time.</h1><p>{status}</p></section>;
-  return <section className="interview-card">
-    <p className="section-eyebrow">Live voice interview</p><h1>Interview with SwiftHyre</h1>
-    <p role="status">{status}</p>{error ? <p role="alert">{error}</p> : null}
-    {!started ? <><label className="consent-control"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} /> I agree to process my interview audio with the configured voice provider and my transcript with the configured AI model for evaluation. I understand my transcript and a model-generated summary will be shared with the recruiter for review.</label><p>You can choose the text interview at any time instead.</p><button className="button button-primary" type="button" disabled={!consent || busy} onClick={() => void start()}>{busy ? 'Connecting…' : 'Consent and start voice interview'}</button><a className="button button-secondary" href={`/interviews/${encodeURIComponent(token)}`}>Use text interview</a></> : <><ol>{transcript.map((turn, index) => <li key={`${index}-${turn.question}`}><strong>{turn.question}</strong><p>{turn.answer}</p></li>)}</ol>{maxReached ? <p>Maximum question count reached.</p> : null}<button className="button button-primary" type="button" disabled={busy} onClick={() => void finish()}>{busy ? 'Submitting…' : 'Finish and submit transcript'}</button></>}
-  </section>;
-}
+            <article className={`meet-tile meet-tile-candidate${candidateSpeaking && !muted ? ' is-speaking' : ''}`}>
+              <div
+                className="meet-candidate-ring"
+                style={{ transform: `scale(${1 + (muted ? 0 : micLevel * 0.22)})` }}
+                aria-hidden="true"
+              />
+              <div className="meet-avatar-circle meet-avatar-candidate" aria-hidden="true">
+                {candidateInitials}
+              </div>
+              <div className="meet-tile-footer">
+                <span className="meet-nameplate">
+                  <span aria-hidden="true">{muted ? '🔇' : '🎙'}</span>
+                  <strong>{candidateLabel}</strong>
+                </span>
+                <span className={`meet-role-pill${muted ? ' is-muted' : ''}`}>
+                  {muted ? 'Mic off' : 'Voice only'}
+                </span>
+              </div>
+            </article>
+          </div>
 
-async function playAudio(encoded: string, contextRef: MutableRefObject<AudioContext | null>, playAtRef: MutableRefObject<number>) {
-  const context = contextRef.current;
-  if (!context) return;
-  const raw = atob(encoded);
-  const samples = new Int16Array(raw.length / 2);
-  for (let i = 0; i < samples.length; i++) samples[i] = (raw.charCodeAt(i * 2) | (raw.charCodeAt(i * 2 + 1) << 8));
-  const buffer = context.createBuffer(1, samples.length, 24000);
-  const channel = buffer.getChannelData(0);
-  for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768;
-  const source = context.createBufferSource(); source.buffer = buffer; source.connect(context.destination);
-  const startAt = Math.max(context.currentTime, playAtRef.current);
-  source.start(startAt); playAtRef.current = startAt + buffer.duration;
+          {captionsEnabled ? (
+            <div className="meet-captions-bar" aria-live="polite">
+              <div className="meet-caption-copy">
+                {liveCaption ? (
+                  <>
+                    <span className="meet-caption-speaker">
+                      {liveCaption.speaker === 'hr' ? 'AI HR' : 'You'}
+                    </span>
+                    <p>{liveCaption.text}</p>
+                  </>
+                ) : (
+                  <p className="meet-caption-placeholder">{statusText}</p>
+                )}
+              </div>
+              {waitingSeconds > 0 ? (
+                <span className="meet-wait-chip">
+                  Waiting {waitingSeconds}s before proceeding…
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        {chatOpen ? (
+          <aside className="meet-chat-drawer" aria-label="In-call transcript and chat">
+            <div className="meet-drawer-head">
+              <h2>In-call transcript &amp; chat</h2>
+              <button
+                type="button"
+                className="meet-drawer-close"
+                aria-label="Close transcript and chat"
+                onClick={() => setChatOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="meet-drawer-messages">
+              {conversation.length === 0 ? (
+                <p className="meet-drawer-empty">Your conversation with SwiftHyre AI HR will appear here.</p>
+              ) : (
+                conversation.map((turn, index) => (
+                  <div key={`${turn.timestamp}-${index}`} className={`meet-chat-bubble is-${turn.speaker}`}>
+                    <span>{turn.speaker === 'hr' ? 'SwiftHyre AI HR' : candidateLabel}</span>
+                    <p>{turn.text}</p>
+                  </div>
+                ))
+              )}
+              <div ref={chatEndRef} />
+            </div>
+            <form className="meet-chat-form" onSubmit={handleChatSubmit}>
+              <input
+                type="text"
+                aria-label="Send a message to the interviewer"
+                placeholder="Type a message or clarification…"
+                value={draftMessage}
+                onChange={(event) => setDraftMessage(event.target.value)}
+                disabled={phase !== 'live'}
+              />
+              <button type="submit" className="button button-primary button-small" disabled={phase !== 'live' || !draftMessage.trim()}>
+                Send
+              </button>
+            </form>
+          </aside>
+        ) : null}
+      </div>
+
+      <footer className="meet-controls-bar">
+        <button
+          type="button"
+          className={`meet-control-btn${muted ? ' is-active-danger' : ''}`}
+          aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
+          aria-pressed={muted}
+          disabled={phase !== 'live'}
+          onClick={toggleMute}
+        >
+          <span aria-hidden="true">{muted ? '🔇' : '🎙'}</span>
+          <span>{muted ? 'Unmute' : 'Mute'}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`meet-control-btn${captionsEnabled ? ' is-active' : ''}`}
+          aria-label="Toggle live captions"
+          aria-pressed={captionsEnabled}
+          onClick={() => setCaptionsEnabled((current) => !current)}
+        >
+          <span aria-hidden="true">CC</span>
+          <span>Captions</span>
+        </button>
+
+        <button
+          type="button"
+          className={`meet-control-btn${chatOpen ? ' is-active' : ''}`}
+          aria-label="Toggle transcript and chat"
+          aria-pressed={chatOpen}
+          onClick={() => setChatOpen((current) => !current)}
+        >
+          <span aria-hidden="true">💬</span>
+          <span>Chat ({conversation.length})</span>
+        </button>
+
+        {phase === 'submit_error' ? (
+          <button
+            type="button"
+            className="meet-control-btn meet-end-btn"
+            onClick={() => void endAndSubmitCall()}
+          >
+            Retry submission
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="meet-control-btn meet-end-btn"
+            disabled={phase === 'submitting' || phase === 'connecting'}
+            onClick={() => void endAndSubmitCall()}
+          >
+            {phase === 'submitting' ? 'Submitting…' : 'End call'}
+          </button>
+        )}
+      </footer>
+    </section>
+  );
 }

@@ -114,6 +114,16 @@ def test_complete_resume_external_coding_and_agent_interview_pipeline(monkeypatc
 
     invited = recruiter.post(f"/api/recruiter/jobs/{job['id']}/applications/{application['id']}/interview-invite")
     assert invited.status_code == 200
+    sender = app.extensions['email_sender']
+    first_link = [message[2].splitlines()[-1] for message in sender.sent if 'AI interview' in message[1]][-1]
+    resent = recruiter.post(f"/api/recruiter/jobs/{job['id']}/applications/{application['id']}/interview-invite")
+    assert resent.status_code == 200
+    invite_messages = [message for message in sender.sent if 'AI interview' in message[1]]
+    assert len(invite_messages) == 2
+    assert invite_messages[-1][2].splitlines()[-1] == first_link
+    from swifthire.interviews.service import get_interview_service
+    with app.app_context():
+        assert len(get_interview_service().list_for_application(application['id'])) == 1
     interview_url = sender.sent[-1][2].splitlines()[-1]
     token = interview_url.rsplit('/', 1)[-1]
 

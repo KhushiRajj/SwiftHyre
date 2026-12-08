@@ -18,9 +18,7 @@ from .config import get_config
 from .jobs.routes import jobs_bp
 from .logging_config import configure_logging
 from .jobs.service import JobService
-from .interviews.routes import interviews_bp
-from .interviews.service import InterviewService
-from .hr_rounds.routes import hr_rounds_bp
+from .hr_rounds.routes import candidate_hr_bp, hr_rounds_bp
 from .notifications.brevo import BrevoEmailSender
 from .notifications.development import DevelopmentEmailSender
 from .notifications.routes import dev_mail_bp
@@ -30,7 +28,6 @@ from .postgres_persistence import PostgresScreeningQueue, PostgresStateStore
 from .reporting.routes import reporting_bp
 from .workflow.routes import workflow_bp
 from .screening.queue import ScreeningQueue
-from .voice.routes import voice_bp
 
 
 def clear_cached_services(app: Flask) -> None:
@@ -55,6 +52,8 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     auth_attempts = defaultdict(deque)
     auth_attempts_lock = Lock()
     app.extensions['auth_rate_limit_attempts'] = auth_attempts
+    app.extensions['password_reset_email_cooldowns'] = {}
+    app.extensions['password_reset_email_cooldown_lock'] = Lock()
 
     @app.before_request
     def limit_auth_requests():
@@ -135,7 +134,6 @@ def create_app(config_overrides: dict | None = None) -> Flask:
         app.extensions['job_service'] = JobService(app.extensions['state_store'])
         app.extensions['application_service'] = ApplicationService(state_store=app.extensions['state_store'])
         app.extensions['job_service'].ensure_cv_screening_stage(app.extensions['application_service'])
-        app.extensions['interview_service'] = InterviewService(app.extensions['state_store'])
         app.extensions['coding_service'] = CodingChallengeService(
             runner=CodeRunner(api_key=app.config.get('ONLINECOMPILER_API_KEY')),
             state_store=app.extensions['state_store'],
@@ -166,9 +164,8 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     app.register_blueprint(assessments_bp)
     app.register_blueprint(reporting_bp)
     app.register_blueprint(coding_bp)
-    app.register_blueprint(interviews_bp)
     app.register_blueprint(hr_rounds_bp)
-    app.register_blueprint(voice_bp)
+    app.register_blueprint(candidate_hr_bp)
     app.register_blueprint(dev_mail_bp)
 
     @app.get('/api/health')
@@ -180,7 +177,7 @@ def create_app(config_overrides: dict | None = None) -> Flask:
         service_for_namespace = {
             'recruiters': 'recruiter_service', 'jobs': 'job_service',
             'applications': 'application_service', 'decisions': 'workflow_service',
-            'assessments': 'assessment_service', 'interviews': 'interview_service',
+            'assessments': 'assessment_service',
             'coding': 'coding_service', 'applicant_documents': 'applicant_document_service',
         }
         for namespace in error.affected_namespaces:

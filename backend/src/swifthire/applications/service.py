@@ -69,6 +69,9 @@ class ApplicationService:
     def get_by_id(self, application_id: str) -> Application | None:
         return self._applications_by_id.get(application_id)
 
+    def list_all(self) -> list[Application]:
+        return list(self._applications_by_id.values())
+
     def list_for_job(self, job_id: str) -> list[Application]:
         return list(self._applications_by_job.get(job_id, []))
 

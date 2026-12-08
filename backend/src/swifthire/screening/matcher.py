@@ -9,10 +9,11 @@ from .schemas import CriterionResult, MatchResult
 class ResumeMatcher:
     provider: object | None = None
 
-    def match(self, job_description: str, resume_text: str) -> MatchResult:
+    def match(self, job_description: str, resume_text: str, screening_criteria: list[str] | None = None) -> MatchResult:
+        criteria = [item.strip() for item in screening_criteria or [] if item.strip()]
         if self.provider is not None:
             try:
-                output = self.provider.complete(job_description=job_description, resume_text=resume_text)
+                output = self.provider.complete(job_description=job_description, resume_text=resume_text, screening_criteria=criteria)
                 if not isinstance(output, dict):
                     raise ValueError('model response must be an object')
                 score = output.get('score')

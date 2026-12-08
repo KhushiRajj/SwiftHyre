@@ -10,7 +10,6 @@ from ..applications.service import get_application_service
 from ..jobs.service import get_job_service
 from .matcher import ResumeMatcher
 from .queue import ScreeningQueue
-from ..jobs.models import CV_SCREENING_THRESHOLD
 
 LOGGER = logging.getLogger(__name__)
 
@@ -46,13 +45,13 @@ def process_one(app) -> bool:
             queue.fail(item['id'], 'Model provider is not configured.', result={'status': 'screening_failed', 'score': None, 'eligible': False, 'criteria': [], 'summary': 'Model provider is not configured.', 'method': 'unavailable'})
             return True
         try:
-            result = ResumeMatcher(provider=provider).match(f'{job.title}\n\n{job.description}', application.resume_extracted_text or '')
+            result = ResumeMatcher(provider=provider).match(f'{job.title}\n\n{job.description}', application.resume_extracted_text or '', job.screening_criteria)
             score = result.score
             result_payload = {
                 'status': result.status, 'score': score,
-                'eligible': result.status == 'ok' and score is not None and score >= CV_SCREENING_THRESHOLD,
+                'eligible': result.status == 'ok' and score is not None and score >= job.screening_threshold,
                 'criteria': [criterion.__dict__ for criterion in result.criteria], 'summary': result.summary,
-                'method': 'model' if result.status == 'ok' else 'unavailable', 'threshold': CV_SCREENING_THRESHOLD,
+                'method': 'model' if result.status == 'ok' else 'unavailable', 'threshold': job.screening_threshold,
                 'screened_at': datetime.now(timezone.utc).isoformat(),
             }
             if result.status == 'ok':

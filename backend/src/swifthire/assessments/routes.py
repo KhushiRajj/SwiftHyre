@@ -7,6 +7,7 @@ from flask import Blueprint, current_app, jsonify, request, session
 from ..applications.service import get_application_service
 from ..jobs.service import get_job_service
 from ..notifications.base import EmailSender, SendResult
+from ..notifications.branding import send_branded_email
 from .service import get_assessment_service
 
 assessments_bp = Blueprint('assessments', __name__, url_prefix='/api')
@@ -78,11 +79,19 @@ def invite_application(job_id: str, application_id: str):
         candidate_path = f"/assessments/{quote(assessment.token, safe='')}"
     candidate_url = f"{current_app.config['FRONTEND_BASE_URL'].rstrip('/')}{candidate_path}"
     sender: EmailSender = current_app.extensions['email_sender']
-    result: SendResult = sender.send(
-        application.email,
-        f'Your online assessment for {job.title}',
-        f'Please complete your online assessment for {job.title}:\n{candidate_url}',
-        assessment.token,
+    company = job.company_name.strip() if getattr(job, 'company_name', '') else 'SwiftHyre'
+    round_label = 'Coding assessment' if stage == 'coding_assessment' else 'Online assessment'
+    result: SendResult = send_branded_email(
+        sender, application.email, f'{round_label} invitation for {job.title} | SwiftHyre', assessment.token,
+        recipient_name=application.applicant_name,
+        heading=f'Your {round_label.lower()} is ready',
+        paragraphs=[
+            f'You are invited to complete the {round_label.lower()} for the {job.title} position at {company}.',
+            'Please use the secure link below to access your assessment. If you have any difficulty opening it, contact the hiring team.',
+        ],
+        company_name=company, category=round_label,
+        action_label='Open assessment', action_url=candidate_url,
+        details=[('Position', job.title), ('Assessment', round_label)],
     )
     if result.status == 'sent':
         status = 'sent'

@@ -75,7 +75,6 @@ function formatLabel(value: string) {
     online_assessment: 'CV screening',
     coding_assessment: 'Coding round 1',
     coding_assessment_2: 'Coding round 2',
-    ai_interview: 'AI interview',
     hr_round: 'HR round',
     pending_review: 'Pending review',
     not_configured: 'Not configured',
@@ -383,7 +382,7 @@ export default function RecruiterDashboard({
         <div>
           <p className="section-eyebrow">Hiring pipeline</p>
           <h1>{dashboard?.job?.title ?? 'Job project overview'}</h1>
-          <p className="page-description">Candidates need a {dashboard?.job?.screening_threshold ?? 75}% CV match to advance to coding round 1.</p>
+          <p className="page-description">CV and stage scores guide review. Recruiters can advance or reject candidates at every phase.</p>
         </div>
         <div className="dashboard-header-counts">
           <div className="candidate-count" aria-label="Active candidates count"><strong>{activeCount}</strong><span>Candidates</span></div>

@@ -10,6 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@google/genai": "^3.8.0",
     "chart.js": "^4.6.2",
     "gsap": "^3.15.1",
     "react": "^18.3.1",
