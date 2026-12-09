@@ -9,6 +9,7 @@ from ..assessments.service import get_assessment_service
 from ..coding.models import CodingChallenge
 from ..coding.service import CodingChallengeService, get_coding_service
 from ..jobs.service import get_job_service
+from ..service_cache import get_or_create_service
 from ..workflow.service import get_workflow_service
 from .schemas import ResultState
 
@@ -245,8 +246,4 @@ class ReportingService:
 
 
 def get_reporting_service() -> ReportingService:
-    service = current_app.extensions.get('reporting_service')
-    if service is None:
-        service = ReportingService()
-        current_app.extensions['reporting_service'] = service
-    return service
+    return get_or_create_service('reporting_service', ReportingService)

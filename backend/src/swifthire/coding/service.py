@@ -4,6 +4,7 @@ from threading import Lock
 
 from flask import current_app
 
+from ..service_cache import get_or_create_service
 from .models import CodingChallenge, CodingSubmission, CodingTestCase
 from .runner import MAX_CODE_BYTES, CodeRunner, RunnerProvider
 from .scoring import ChallengeScorer
@@ -238,8 +239,7 @@ class CodingChallengeService:
 
 
 def get_coding_service() -> CodingChallengeService:
-    service = current_app.extensions.get('coding_service')
-    if service is None:
-        service = CodingChallengeService(state_store=current_app.extensions.get('state_store'))
-        current_app.extensions['coding_service'] = service
-    return service
+    return get_or_create_service(
+        'coding_service',
+        lambda: CodingChallengeService(state_store=current_app.extensions.get('state_store')),
+    )

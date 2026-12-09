@@ -3,7 +3,29 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
     credentials: 'include',
     ...init,
   });
-  const body: unknown = await response.json();
+  let body: unknown = null;
+  if (typeof response.text === 'function') {
+    const rawText = await response.text();
+    if (rawText) {
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        if (!response.ok) {
+          throw new Error(`Request failed with HTTP ${response.status}. Please try again.`);
+        }
+        throw new Error('The server returned an unexpected non-JSON response.');
+      }
+    }
+  } else {
+    try {
+      body = await response.json();
+    } catch {
+      if (!response.ok) {
+        throw new Error(`Request failed with HTTP ${response.status}. Please try again.`);
+      }
+      throw new Error('The server returned an unexpected non-JSON response.');
+    }
+  }
 
   if (!response.ok) {
     const message = typeof body === 'object'

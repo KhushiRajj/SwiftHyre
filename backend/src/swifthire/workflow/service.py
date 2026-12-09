@@ -8,6 +8,7 @@ from flask import current_app
 
 from ..applications.service import get_application_service
 from ..jobs.service import get_job_service
+from ..service_cache import get_or_create_service
 from .models import ApplicationDecision
 from ..notifications.base import SendResult
 from ..notifications.branding import send_branded_email
@@ -221,8 +222,4 @@ class WorkflowService:
 
 
 def get_workflow_service() -> WorkflowService:
-    service = current_app.extensions.get('workflow_service')
-    if service is None:
-        service = WorkflowService(current_app.extensions.get('state_store'))
-        current_app.extensions['workflow_service'] = service
-    return service
+    return get_or_create_service('workflow_service', lambda: WorkflowService(current_app.extensions.get('state_store')))

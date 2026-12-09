@@ -8,6 +8,7 @@ from flask import current_app
 
 from ..applications.service import get_application_service
 from ..jobs.service import get_job_service
+from ..service_cache import get_or_create_service
 from .models import Assessment, AssessmentQuestion
 
 QUESTION_BANK = [
@@ -143,8 +144,4 @@ class AssessmentService:
 
 
 def get_assessment_service() -> AssessmentService:
-    service = current_app.extensions.get('assessment_service')
-    if service is None:
-        service = AssessmentService(current_app.extensions.get('state_store'))
-        current_app.extensions['assessment_service'] = service
-    return service
+    return get_or_create_service('assessment_service', lambda: AssessmentService(current_app.extensions.get('state_store')))

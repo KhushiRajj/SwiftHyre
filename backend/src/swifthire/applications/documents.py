@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from flask import current_app
 
+from ..service_cache import get_or_create_service
 from ..storage import build_file_storage
 
 
@@ -69,8 +70,7 @@ class ApplicantDocumentService:
 
 
 def get_applicant_document_service() -> ApplicantDocumentService:
-    service = current_app.extensions.get('applicant_document_service')
-    if service is None:
-        service = ApplicantDocumentService(current_app.extensions.get('state_store'))
-        current_app.extensions['applicant_document_service'] = service
-    return service
+    return get_or_create_service(
+        'applicant_document_service',
+        lambda: ApplicantDocumentService(current_app.extensions.get('state_store')),
+    )

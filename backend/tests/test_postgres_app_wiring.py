@@ -287,3 +287,105 @@ def test_worker_process_one_clears_stale_services_when_database_url_set(monkeypa
     assert completed['result']['eligible'] is True
     assert not any(key.endswith('_service') for key in worker_app.extensions)
     assert worker.process_one(worker_app) is False
+
+
+def test_concurrent_request_teardown_does_not_drop_in_flight_mutations(monkeypatch, tmp_path):
+    from threading import Event, Thread
+
+    backend = FakePostgresBackend()
+    _patch_postgres_classes(monkeypatch, backend)
+    app = create_app({
+        'DATABASE_URL': 'postgresql://user:pass@localhost:5432/db',
+        'TESTING': True,
+        'SECRET_KEY': 'test-secret',
+        'SWIFTHYRE_CV_UPLOAD_PATH': str(tmp_path / 'cv'),
+        'SWIFTHYRE_DOCUMENT_UPLOAD_PATH': str(tmp_path / 'docs'),
+    })
+
+    with app.app_context():
+        job = get_job_service().create_job(
+            recruiter_id='rec-1',
+            title='Backend Engineer',
+            description='Python and Postgres',
+            status='published',
+            public_slug='backend-engineer',
+            stage_order=['online_assessment', 'coding_assessment', 'hr_round'],
+        )
+        app_svc = get_application_service()
+        created = app_svc.submit_application(
+            job=job,
+            applicant_name='Ada Lovelace',
+            email='ada@example.com',
+            cv_file=BytesIO(b'%PDF-1.4\n%%EOF'),
+            content_type='application/pdf',
+        )
+        created.current_stage = 'coding_assessment'
+        app_svc.save()
+        app_id = created.id
+
+    health_done = Event()
+
+    def run_health():
+        assert app.test_client().get('/api/health').status_code == 200
+        health_done.set()
+
+    with app.test_request_context('/api/recruiter/test'):
+        service = get_application_service()
+        target = service.get_by_id(app_id)
+        assert target is not None
+        target.playlogix_assessment = {'provider_assessment_id': 'plx-123', 'status': 'invited'}
+        target.playlogix_assessments = {'coding_assessment': target.playlogix_assessment}
+        target.shortlist_email_status = 'sent'
+
+        thread = Thread(target=run_health)
+        thread.start()
+        thread.join(timeout=5)
+        assert health_done.is_set()
+
+        get_application_service().save()
+
+    with app.app_context():
+        reloaded = get_application_service().get_by_id(app_id)
+        assert reloaded is not None
+        assert reloaded.playlogix_assessment == {'provider_assessment_id': 'plx-123', 'status': 'invited'}
+        assert reloaded.shortlist_email_status == 'sent'
+
+
+def test_create_app_preserves_advanced_coding_stage_without_shortlist_email(monkeypatch, tmp_path):
+    backend = FakePostgresBackend()
+    _patch_postgres_classes(monkeypatch, backend)
+    config = {
+        'DATABASE_URL': 'postgresql://user:pass@localhost:5432/db',
+        'TESTING': True,
+        'SECRET_KEY': 'test-secret',
+        'SWIFTHYRE_CV_UPLOAD_PATH': str(tmp_path / 'cv'),
+        'SWIFTHYRE_DOCUMENT_UPLOAD_PATH': str(tmp_path / 'docs'),
+    }
+    app1 = create_app(config)
+    with app1.app_context():
+        job = get_job_service().create_job(
+            recruiter_id='rec-1',
+            title='Full Stack Developer',
+            description='React and Python',
+            status='published',
+            public_slug='full-stack-developer',
+            stage_order=['online_assessment', 'coding_assessment', 'hr_round'],
+        )
+        app_svc = get_application_service()
+        created = app_svc.submit_application(
+            job=job,
+            applicant_name='Ada Lovelace',
+            email='ada@example.com',
+            cv_file=BytesIO(b'%PDF-1.4\n%%EOF'),
+            content_type='application/pdf',
+        )
+        created.current_stage = 'coding_assessment'
+        created.shortlist_email_status = None
+        app_svc.save()
+        app_id = created.id
+
+    app2 = create_app(config)
+    with app2.app_context():
+        reloaded = get_application_service().get_by_id(app_id)
+        assert reloaded is not None
+        assert reloaded.current_stage == 'coding_assessment'

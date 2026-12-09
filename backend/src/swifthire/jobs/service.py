@@ -5,6 +5,7 @@ from typing import Dict, List
 
 from flask import current_app
 
+from ..service_cache import get_or_create_service
 from .models import CV_SCREENING_STAGE, Job, normalize_stage_order
 
 VALID_STATUSES = {'draft', 'published', 'closed'}
@@ -100,7 +101,14 @@ class JobService:
                     jobs_changed = True
                     applications_changed = True
                     continue
-                if application.status not in {'accepted', 'rejected'} and application.current_stage != 'rejected' and not application.rejected_stage and application.shortlist_email_status != 'sent' and application.current_stage != CV_SCREENING_STAGE:
+                if (
+                    application.status not in {'accepted', 'rejected'}
+                    and application.current_stage != 'rejected'
+                    and not application.rejected_stage
+                    and application.shortlist_email_status != 'sent'
+                    and (not application.current_stage or application.current_stage not in job.stage_order)
+                    and application.current_stage != CV_SCREENING_STAGE
+                ):
                     application.current_stage = CV_SCREENING_STAGE
                     applications_changed = True
         if jobs_changed:
@@ -196,8 +204,4 @@ class JobService:
 
 
 def get_job_service() -> JobService:
-    service = current_app.extensions.get('job_service')
-    if service is None:
-        service = JobService(current_app.extensions.get('state_store'))
-        current_app.extensions['job_service'] = service
-    return service
+    return get_or_create_service('job_service', lambda: JobService(current_app.extensions.get('state_store')))

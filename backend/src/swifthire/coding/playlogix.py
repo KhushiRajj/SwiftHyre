@@ -260,7 +260,7 @@ class PlaylogixClient:
 
     def _perform_request(self, request: Request) -> tuple[bytes, str]:
         try:
-            response = self._http_opener(request, timeout=15)
+            response = self._http_opener(request, timeout=30)
             if hasattr(response, '__enter__'):
                 with response as handle:
                     raw = handle.read()
@@ -288,7 +288,10 @@ class PlaylogixClient:
             LOGGER.warning('Playlogix request failed with HTTP %s%s', exc.code, suffix)
             raise PlaylogixError(f'Playlogix provider returned HTTP {exc.code}{suffix}') from exc
         except (URLError, TimeoutError, OSError) as exc:
-            LOGGER.warning('Playlogix request failed: %s', type(exc).__name__)
+            reason = getattr(exc, 'reason', exc)
+            LOGGER.warning('Playlogix request failed: %s (%s)', type(exc).__name__, reason)
+            if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) or 'timed out' in str(reason).lower():
+                raise PlaylogixError('Playlogix provider timed out. Please try again.') from exc
             raise PlaylogixError('Playlogix provider request failed.') from exc
 
         content_type = headers.get('Content-Type', '') if headers is not None else ''

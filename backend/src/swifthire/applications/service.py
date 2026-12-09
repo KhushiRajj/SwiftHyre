@@ -4,6 +4,7 @@ from typing import BinaryIO
 
 from flask import current_app
 
+from ..service_cache import get_or_create_service
 from ..jobs.models import Job
 from ..storage import build_file_storage
 from ..storage.base import StorageError
@@ -110,8 +111,7 @@ class ApplicationService:
 
 
 def get_application_service() -> ApplicationService:
-    service = current_app.extensions.get('application_service')
-    if service is None:
-        service = ApplicationService(state_store=current_app.extensions.get('state_store'))
-        current_app.extensions['application_service'] = service
-    return service
+    return get_or_create_service(
+        'application_service',
+        lambda: ApplicationService(state_store=current_app.extensions.get('state_store')),
+    )

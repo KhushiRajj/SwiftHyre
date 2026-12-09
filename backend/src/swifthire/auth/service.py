@@ -8,6 +8,7 @@ from werkzeug.security import generate_password_hash
 
 from flask import current_app
 
+from ..service_cache import get_or_create_service
 from .models import Recruiter
 
 
@@ -118,8 +119,4 @@ class RecruiterService:
 
 
 def get_recruiter_service() -> RecruiterService:
-    service = current_app.extensions.get('recruiter_service')
-    if service is None:
-        service = RecruiterService(current_app.extensions.get('state_store'))
-        current_app.extensions['recruiter_service'] = service
-    return service
+    return get_or_create_service('recruiter_service', lambda: RecruiterService(current_app.extensions.get('state_store')))

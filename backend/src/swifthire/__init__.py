@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, request
+from flask import Flask, has_request_context, jsonify, request
 from pathlib import Path
 from collections import defaultdict, deque
 from threading import Lock
@@ -123,7 +123,8 @@ def create_app(config_overrides: dict | None = None) -> Flask:
 
         @app.teardown_appcontext
         def _clear_postgres_service_caches(_exc=None) -> None:
-            clear_cached_services(app)
+            if not has_request_context():
+                clear_cached_services(app)
     else:
         app.extensions['state_store'] = StateStore(state_path or ':memory:')
         state_store = app.extensions['state_store']
